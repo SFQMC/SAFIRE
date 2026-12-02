@@ -85,6 +85,9 @@ MACHINE_EPS = 1e-9
 # observables a statistical test neither averages nor compares, by the last component of
 # their path; a snapshot still records and compares them exactly
 UNCOMPARED_OBSERVABLES = {"Phase", "ProjectionTime", "EffectiveNumWalkers", "TotalWeight"}
+# observables the reference trees predate, by the last component of their path: no test,
+# statistical or snapshot, records them. Drop a name here when the references are re-recorded
+IGNORED_OBSERVABLES = {"GrowthEnergy"}
 
 # AFQMC's own output, named after the stem of the input file write_input writes. One run writes
 # one file, with the observables of each execute block below a Stage<N> group of its own.
@@ -293,8 +296,8 @@ def _write_message_group(f: h5.File, name: str, messages: set):
 def _average_observables(results: Path, snapshot: bool) -> dict:
     """(mean, stochastic error) for every observable AFQMC measured, keyed by the full
     '/'-separated path it was measured under, e.g. `Stage0/Energy` or
-    `Stage0/BackPropEstimator/Steps=200/OneRDM`. A statistical test leaves out those in
-    `UNCOMPARED_OBSERVABLES`, a snapshot keeps every one.
+    `Stage0/BackPropEstimator/Steps=200/OneRDM`. Every test leaves out those in
+    `IGNORED_OBSERVABLES`, a statistical test also those in `UNCOMPARED_OBSERVABLES`.
 
     Nothing is discarded here: the driver measures nothing before `equilibration_steps`, so
     every bin in the file is already equilibrated.
@@ -306,7 +309,8 @@ def _average_observables(results: Path, snapshot: bool) -> dict:
         measured = Results(results, stage="")
         return {name: measured.average(name, skip=0)
                 for name in measured.observable_names()
-                if snapshot or name.rpartition("/")[2] not in UNCOMPARED_OBSERVABLES}
+                if name.rpartition("/")[2] not in IGNORED_OBSERVABLES
+                and (snapshot or name.rpartition("/")[2] not in UNCOMPARED_OBSERVABLES)}
     except Exception as e:  # noqa: BLE001
         print(f"  [warn] could not average {results.name}: {e}")
         return {}
@@ -341,8 +345,9 @@ def _read_measurements(f: h5.File) -> dict:
 def record_results(out_dir: Path, return_code: int, ranks: int, run_time: float,
                    snapshot: bool):
     """Extract a results summary and write results.h5: the run metadata, the error/warning
-    message groups, and the observables AFQMC measured, averaged over their bins; for a
-    statistical test without those in `UNCOMPARED_OBSERVABLES`."""
+    message groups, and the observables AFQMC measured, averaged over their bins; never those
+    in `IGNORED_OBSERVABLES`, and for a statistical test without those in
+    `UNCOMPARED_OBSERVABLES`."""
     out_text = (out_dir / "afqmc.out").read_text()
     with h5.File(out_dir / "results.h5", "w") as f:
         f.create_dataset("return_code", data=return_code)
