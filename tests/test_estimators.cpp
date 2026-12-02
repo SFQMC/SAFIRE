@@ -33,6 +33,7 @@
 #include <nda/tensor.hpp>
 #include <nda/h5.hpp>
 
+#include <cmath>
 #include <string>
 #include <vector>
 #include <complex>
@@ -402,7 +403,8 @@ void estimators_all_observables(std::shared_ptr<utils::mpi_context_t<boost::mpi3
     auto expected_bins = [&](long nsteps) {
       std::map<std::string, long> expected;
       for(auto const* name : {"Energy", "OnebodyEnergy", "ExchangeEnergy", "CoulombEnergy", "Overlap",
-                              "ProjectionTime", "EffectiveNumWalkers", "Phase", "TotalWeight"}) {
+                              "ProjectionTime", "EffectiveNumWalkers", "Phase", "TotalWeight",
+                              "GrowthEnergy"}) {
         expected[name] = nsteps;
       }
       expect_observables(expected, "MixedEstimator", nsteps / 2);
@@ -596,6 +598,8 @@ void estimators_local_energy_matches_recomputation(
     CHECK_THAT(read_bin("EffectiveNumWalkers", RealType{}), utils::Approx(abs_sum * abs_sum / abs2_sum));
     CHECK_THAT(read_bin("Phase", ComplexType{}), utils::Approx(denominator / abs_sum));
     CHECK_THAT(read_bin("TotalWeight", ComplexType{}), utils::Approx(denominator));
+    // from the sums the real propagation step left
+    CHECK(std::isfinite(read_bin("GrowthEnergy", RealType{})));
   }
 }
 

@@ -21,6 +21,7 @@
 #include "AFQMC/Utilities/AFQMCTimer.h"
 
 #include "AFQMC/Wavefunctions/Wavefunction.hpp"
+#include "AFQMC/Propagators/Propagator.hpp"
 #include "AFQMC/Walkers/WalkerSet.hpp"
 #include "AFQMC/Walkers/WalkerConfig.hpp"
 #include "EstimatorBase.h"
@@ -39,14 +40,15 @@ class EnergyEstimator : public EstimatorBase<MEM>
 public:
   /// `walkers_carry_energy` says whether the propagator already evaluated the local energy of
   /// this wavefunction and left its components on the walkers, in which case there is nothing
-  /// to recompute here. `timestep` is the one the stage propagates with.
-  EnergyEstimator(EnergyEstimatorParameters const& params, bool walkers_carry_energy, RealType timestep, Wavefunction<MEM>& wfn)
+  /// to recompute here. `timestep` is the one the stage propagates with, and `prop` the stage's
+  /// propagator, whose growth estimator of the energy over the last step is recorded as well.
+  EnergyEstimator(EnergyEstimatorParameters const& params, bool walkers_carry_energy, RealType timestep,
+                  Wavefunction<MEM>& wfn, Propagator<MEM> const& prop)
       : wfn_{wfn},
+        prop_{prop},
         measure_interval_{resolved(params.measure_interval, "measure_interval")},
         walkers_carry_energy_{walkers_carry_energy},
-        timestep_{timestep}
-  {
-  }
+        timestep_{timestep} {}
 
   void measure(utils::mpi_context_t<boost::mpi3::communicator>& mpi, long step, Measurements& meas, WalkerSet<MEM> &wset) override {
     if(step % measure_interval_ != 0) {
@@ -87,11 +89,15 @@ public:
     output.measure(mpi, "Overlap", nda::blas::dot(ovlp, weights));
 
     WeightStatistics const weight_stats = weight_statistics(mpi, weights);
+    // collective, so every rank evaluates it and root records it below
+    RealType const growth_energy = wset.isFiniteTemperature() ? 0.0 : prop_.growthEnergy();
     if(mpi.comm.root()) {
       // the driver measures after propagating, so step 0 is one timestep into the stage. A
-      // finite temperature sample is a whole sweep, which always ends at the same beta
+      // finite temperature sample is a whole sweep, which always ends at the same beta and
+      // whose growth over its last step says nothing about the energy
       if(!wset.isFiniteTemperature()) {
         meas.measure("ProjectionTime", (step + 1) * timestep_);
+        meas.measure("GrowthEnergy", growth_energy);
       }
       meas.measure("EffectiveNumWalkers", weight_stats.effective_num_walkers);
       meas.measure("Phase", weight_stats.phase);
@@ -101,6 +107,7 @@ public:
 
 private:
   Wavefunction<MEM>& wfn_;
+  Propagator<MEM> const& prop_;
 
   // in units of steps
   int measure_interval_{};

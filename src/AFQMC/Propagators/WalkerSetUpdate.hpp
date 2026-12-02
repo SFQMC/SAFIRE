@@ -39,6 +39,21 @@ struct BoundStats {
 };
 
 /*
+ * One step's contribution to the growth estimator of the energy,
+ *
+ *   E_G = Eshift - log Re( sum_i w_i exp(-dt*(eloc_i - Eshift)) / sum_i w_i ) / dt,
+ *
+ * with the weights w_i the walkers had before the step and the full complex step factor.
+ * It leaves out the phaseless/CP projection factor and keeps the phase the constrained
+ * weight drops, both would otherwise cause a bias.
+ */
+struct GrowthSums {
+  ComplexType weighted_factor = 0.0;
+  ComplexType weight = 0.0;
+  RealType Eshift = 0.0;
+};
+
+/*
  * Clamps the real part of the local energy to Eshift +/- cutoff*sqrt(2/dt) and records how often
  * either side was hit. The bound keeps a diverging local energy from blowing up the weight of a
  * single walker; it biases the projection, so it only belongs on a constrained propagation.
@@ -65,6 +80,9 @@ inline ComplexType bound_local_energy(ComplexType eloc, RealType dt, RealType Es
  * evaluated. `free_projection` drops the phaseless constraint and keeps the full complex step
  * factor in the weight instead of splitting its phase off into PHASE; it also disables the
  * local-energy bound, which would bias an otherwise exact projection.
+ *
+ * `growth` accumulates this rank's sums for the growth estimator and records the Eshift they are
+ * relative to; a dropped walker adds nothing.
  */
 template <class Wlk>
 void walker_update(Wlk &w, bool hybrid, bool free_projection, bool use_cp_constraint,
@@ -75,7 +93,8 @@ void walker_update(Wlk &w, bool hybrid, bool free_projection, bool use_cp_constr
                    nda::MemoryVector auto &&hybrid_weight,
                    double lower_cutoff_scale, double upper_cutoff_scale,
                    bool debug_verbosity,
-                   BoundStats &eloc_stats) {
+                   BoundStats &eloc_stats,
+                   GrowthSums &growth) {
   auto all = nda::range::all;
   int nwalk = w.size();
   bool BackProp = (w.NumBackProp() > 0);
@@ -83,6 +102,7 @@ void walker_update(Wlk &w, bool hybrid, bool free_projection, bool use_cp_constr
   utils::check_shape(energies, "energies", nwalk, 3);
   utils::check_shape(meanfield_factor, "meanfield_factor", nwalk);
   utils::check_shape(hybrid_weight, "hybrid_weight", nwalk);
+  growth.Eshift = Eshift;
 
   using buffered_host_vector = memory::buffered_array<HOST_MEMORY, ComplexType, 1>;
 
@@ -140,6 +160,8 @@ void walker_update(Wlk &w, bool hybrid, bool free_projection, bool use_cp_constr
       ComplexType eloc_eff = hybrid ? eloc : 0.5 * (eloc + old_eloc);
 
       ComplexType w = std::exp(-dt * (eloc_eff - Eshift));
+      growth.weighted_factor += old_weight * w;
+      growth.weight += old_weight;
       if(std::abs(scale) > std::numeric_limits<RealType>::min()) {
         weight_factor(i) = w / std::abs(w) / scale;
       } else {

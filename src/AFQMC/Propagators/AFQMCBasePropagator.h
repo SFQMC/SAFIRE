@@ -188,6 +188,11 @@ public:
 
   int number_of_cholesky_vectors() const { return wfn->number_of_cholesky_vectors(); }
 
+  /// Growth estimator of the energy over the last propagation step (see GrowthSums). Propagate keeps
+  /// only this rank's sums, so that a step does not synchronize the ranks; this call reduces them and is
+  /// collective.
+  RealType growthEnergy() const;
+
   void Orthogonalize(WalkerSet<MEM>& wset);
 
   void set_rng_block_size(int sz) { rng_block_size = sz; }
@@ -310,6 +315,9 @@ private:
   BoundStats vbias_bound_stats;  // force-bias (vbias) clamp, counted per (walker,field)
   BoundStats eloc_bound_stats;   // local-energy (eloc) clamp, counted per walker
   BoundStats weight_bound_stats; // walker-weight clamp, counted per walker
+
+  // this rank's growth estimator sums of the last Propagate call
+  GrowthSums growth_sums;
 
   // excited state propagator
   bool excitedState = false;

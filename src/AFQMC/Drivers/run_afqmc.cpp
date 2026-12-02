@@ -24,7 +24,6 @@
 #include "utilities/memory_utils.hpp"
 
 #include "AFQMC/config.h"
-#include "AFQMC/Drivers/average_energy.hpp"
 #include "AFQMC/Drivers/run_afqmc.hpp"
 #include "AFQMC/Utilities/AFQMCTimer.h"
 #include "AFQMC/Walkers/population_control.hpp"
@@ -50,7 +49,6 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
   app_log(1, "Initial Eshift: {} ", Eshift);
 
   const int steps         = resolved(exec.steps, "steps");
-  const RealType timestep = resolved(exec.timestep, "timestep");
 
   const int log_interval = std::max(1, steps / 100);
   const int step_format_width = int(std::to_string(steps).size());
@@ -88,7 +86,7 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
       // its own; one that skips a step does no work on it
       estimators.measure(mpi, step, wset);
     } else {
-      Eshift += Eshift_relaxation_factor * (averagePseudoEnergy(mpi, wset, timestep) - Eshift);
+      Eshift += Eshift_relaxation_factor * (propagator.growthEnergy() - Eshift);
       // back propagation starts its first window here, rather than at the stale anchor its
       // constructor took before equilibration
       if(step == exec.equilibration_steps - 1) {
@@ -97,7 +95,7 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
     }
 
     if(step % log_interval == 0 || step == steps-1) {
-      const double energy = averagePseudoEnergy(mpi, wset, timestep);
+      const double energy = propagator.growthEnergy();
       const auto now = std::chrono::current_zone()->to_local(
           std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
 
