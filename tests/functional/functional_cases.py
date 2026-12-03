@@ -189,6 +189,22 @@ def build_systems() -> Dict[str, System]:
                 ("ham_noncollinear", "fe_noncollinear", S.NONCOLLINEAR),
             ],
         ),
+        # correlated sampling (Chen, Yang, Morales, Zhang, PRR 5, 043169 (2023)): U = 5.99 (system 0) and 6.01
+        # (system 1) propagated together; the recorded results add system 1's observables and the energy difference
+        # E(6.01) - E(5.99) with its error from the correlated series
+        "hubbard_correlated": System(
+            data_dir="square_4x4_hubbard_nup5_ndn5",
+            hamiltonians={
+                "ham_collinear_U5p99_U6p01_cont_spin": Hamiltonian(
+                    "ham_collinear_U5p99_cont_spin.h5", S.COLLINEAR, HC.MODEL,
+                    runparams={"correlated_sampling": {"hamiltonian": "ham_collinear_U6p01_cont_spin.h5",
+                                                       "reference_weight": "mean", "reset_interval": 500}}),
+            },
+            wavefunctions={
+                "fe_collinear": Wavefunction("wfn_fe_collinear.h5", S.COLLINEAR, WC.NOMSD),
+            },
+            walkers=[S.COLLINEAR],
+        ),
         "hubbard_charge": System(
             data_dir="square_4x4_hubbard_nup5_ndn5",
             hamiltonians={
