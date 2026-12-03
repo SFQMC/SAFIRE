@@ -75,4 +75,17 @@ RealType averageEnergy(utils::mpi_context_t<boost::mpi3::communicator>& mpi, Wal
   return detail::weightedAverage(mpi, weight, e1 + exx + ej).real();
 }
 
+// Seeds PSEUDO_ELOC_ from the components wfn.Energy(wset) just left on the walkers, so the
+// first propagation step does not read a zero old_eloc out of a freshly allocated walker set.
+template<typename WlkSet>
+void seedPseudoEnergy(WlkSet& wset) {
+  nda::array<ComplexType, 1> e1(wset.size()), exx(wset.size()), ej(wset.size());
+  wset.getProperty(E1_, e1);
+  wset.getProperty(EXX_, exx);
+  wset.getProperty(EJ_, ej);
+
+  nda::array<ComplexType, 1> eloc = e1 + exx + ej;
+  wset.setProperty(PSEUDO_ELOC_, eloc);
+}
+
 } // namespace sfqmc::afqmc

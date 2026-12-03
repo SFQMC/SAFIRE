@@ -360,9 +360,32 @@ void resolve_defaults(AFQMCParameters& params, utils::mpi_context_t<mpi3::commun
       }
     }
   }
+  // the additional systems of a correlated sampling stage name, or declare, a hamiltonian and a
+  // wavefunction each
+  std::vector<utils::BlockRef<HamiltonianParameters>*> cs_hamiltonian_refs;
+  for(auto& exec : params.execute) {
+    if(!exec.correlated_sampling) {
+      continue;
+    }
+    utils::check(params.driver == DriverType::afqmc,
+                 "\"correlated_sampling\" is only available with the ground state driver \"afqmc\".");
+    utils::check(exec.correlated_sampling->reset_interval >= 0,
+                 "\"correlated_sampling\": \"reset_interval\" has to be >= 0 (0 = no resets).");
+    utils::check(exec.correlated_sampling->safe_threshold >= 0.0 && exec.correlated_sampling->safe_threshold < 1.0,
+                 "\"correlated_sampling\": \"safe_threshold\" has to be in [0, 1) (relative to the average weight).");
+    utils::check(!exec.correlated_sampling->systems.empty(),
+                 "\"correlated_sampling\" lists no \"systems\": there is nothing to correlate the stage with.");
+    for(auto& system : exec.correlated_sampling->systems) {
+      utils::check(system.hamiltonian.has_value() && system.wavefunction.has_value(),
+                   "Every system of \"correlated_sampling\" needs a \"hamiltonian\" and a \"wavefunction\".");
+      wavefunction_refs.push_back(&*system.wavefunction);
+      cs_hamiltonian_refs.push_back(&*system.hamiltonian);
+    }
+  }
   resolve_block_refs("wavefunction", params.wavefunctions, wavefunction_refs);
-  resolve_block_refs("hamiltonian", params.hamiltonians,
-                     execute_refs("hamiltonian", params.execute, &ExecuteParameters::hamiltonian, true));
+  auto hamiltonian_refs = execute_refs("hamiltonian", params.execute, &ExecuteParameters::hamiltonian, true);
+  hamiltonian_refs.insert(hamiltonian_refs.end(), cs_hamiltonian_refs.begin(), cs_hamiltonian_refs.end());
+  resolve_block_refs("hamiltonian", params.hamiltonians, hamiltonian_refs);
   resolve_block_refs("propagator", params.propagators,
                      execute_refs("propagator", params.execute, &ExecuteParameters::propagator, false));
 
@@ -428,6 +451,34 @@ void resolve_defaults(AFQMCParameters& params, utils::mpi_context_t<mpi3::commun
       apply_defaults(find_block(params.wavefunctions, estimator_wfn, "wavefunction"),
                      hamiltonian_type(estimator_ham));
     });
+
+    if(exec.correlated_sampling) {
+      // a wavefunction is built for, and cached with, the first hamiltonian it is used with, so
+      // every system needs a wavefunction of its own
+      std::set<std::string> cs_wavefunctions{block_name(exec.wavefunction, "wavefunction")};
+      utils::check(!exec.estimators.backprop && !exec.estimators.time_evolved_bp && !exec.estimators.mixed,
+                   "A \"correlated_sampling\" stage measures the energy only; run back propagation and mixed "
+                   "estimators in a separate stage.");
+      // the bins of the energy series must not straddle a reset: the reset windows start at the end of equilibration
+      if(int const R = exec.correlated_sampling->reset_interval; R > 0 && exec.estimators.energy) {
+        int const interval = resolved(exec.estimators.energy->measure_interval, "measure_interval");
+        utils::check(exec.equilibration_steps % interval == 0 && R % (interval * exec.binsize) == 0,
+                     "\"correlated_sampling\": \"reset_interval\" ({}) has to be a multiple of measure_interval "
+                     "x binsize ({} x {}), and equilibration_steps ({}) a multiple of measure_interval, so that no "
+                     "bin of the energy series contains a reset.",
+                     R, interval, exec.binsize, exec.equilibration_steps);
+      }
+      for(const auto& system : exec.correlated_sampling->systems) {
+        const std::string& wfn_name = block_name(system.wavefunction, "wavefunction");
+        const std::string& ham_name = block_name(system.hamiltonian, "hamiltonian");
+        utils::check(cs_wavefunctions.insert(wfn_name).second,
+                     "The wavefunction \"{}\" is used by more than one system of a \"correlated_sampling\" stage. "
+                     "Give every system a wavefunction of its own (it may read the same file).", wfn_name);
+        utils::check(hamiltonian_type(ham_name) == htype,
+                     "The hamiltonian \"{}\" of a correlated system is of another type than the stage's.", ham_name);
+        apply_defaults(find_block(params.wavefunctions, wfn_name, "wavefunction"), htype);
+      }
+    }
   }
 
   // 6. the walker type is one default for the whole input. The files are only read if a walker

@@ -247,6 +247,45 @@ const T& resolved(const std::optional<T>& value, std::string_view name) {
   return *value;
 }
 
+/// Reference weight on which the shared branching decision of a correlated sampling stage is taken
+/// (Chen, Yang, Morales, Zhang, PRR 5, 043169 (2023), Eq. 6): the mean or the maximum of the
+/// walker's weights in all systems, each system normalized by its average weight, or the weight in
+/// the first system (the stage's own hamiltonian). For `first`, a walker whose weight in the first
+/// system is at most safe_threshold times that system's average weight but which carries weight in
+/// another system is not branched (Eq. 8); otherwise its weight in the other systems would be lost.
+enum class CSReferenceWeight {
+  mean,
+  max,
+  first,
+};
+SAFIRE_DEFINE_ENUM_NAMES(CSReferenceWeight, mean, max, first);
+
+/// One additional system of a correlated sampling stage. The wavefunction has to have a name of
+/// its own, since a wavefunction is built for, and cached with, one hamiltonian.
+struct CorrelatedSystemParameters {
+  std::optional<utils::BlockRef<HamiltonianParameters>> hamiltonian{}; // required
+  std::optional<utils::BlockRef<WavefunctionParameters>> wavefunction{}; // required
+};
+SAFIRE_DEFINE_PARAMETERS(CorrelatedSystemParameters, hamiltonian, wavefunction);
+
+/// Correlated sampling with correlated branching and population control: the stage's own
+/// system and the systems listed here are propagated side by side with identical auxiliary
+/// field random numbers, and one population control decision, taken on a reference weight,
+/// is applied to all of them, each walker keeping its weight ratio to the reference weight
+/// (Chen et al., PRR 5, 043169 (2023), Eq. 7). The results of system m >= 1 go to
+/// <output_name>_cs<m>.results.h5.
+struct CorrelatedSamplingParameters {
+  std::vector<CorrelatedSystemParameters> systems{};
+  CSReferenceWeight reference_weight{CSReferenceWeight::mean};
+  // dynamic reset (Chen et al., Fig. 4): after equilibration, every reset_interval steps (after that step's
+  // measurement) the systems m >= 1 restart from the walkers of system 0, reweighted to their own trial
+  // wavefunctions. 0 = never.
+  int reset_interval{0};
+  // reference_weight first: threshold w_th of Eq. 8, relative to the average weight of the first system
+  double safe_threshold{1e-3};
+};
+SAFIRE_DEFINE_PARAMETERS(CorrelatedSamplingParameters, systems, reference_weight, reset_interval, safe_threshold);
+
 struct ExecuteParameters {
   std::optional<utils::BlockRef<WalkerSetParameters>> walker_set{};
   std::optional<utils::BlockRef<WavefunctionParameters>> wavefunction{}; // required
@@ -276,11 +315,14 @@ struct ExecuteParameters {
   // equilibration phase; defaults to decaying within a tenth of that phase
   std::optional<double> Eshift_relaxation_factor{};
   std::optional<double> initial_Eshift{};
+
+  // ground state driver only: propagate further systems correlated with this one
+  std::optional<CorrelatedSamplingParameters> correlated_sampling{};
 };
 SAFIRE_DEFINE_PARAMETERS(ExecuteParameters, walker_set, wavefunction, hamiltonian, propagator, estimators, steps,
                          equilibration_steps, binsize, sweeps, population_control_interval,
                          walker_ortho_interval, measure_interval, print_sweep_step,
-                         timestep, num_walkers, Eshift_relaxation_factor, initial_Eshift);
+                         timestep, num_walkers, Eshift_relaxation_factor, initial_Eshift, correlated_sampling);
 
 
 struct AFQMCParameters {

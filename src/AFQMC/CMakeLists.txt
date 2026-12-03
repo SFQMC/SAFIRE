@@ -6,6 +6,7 @@ target_sources(safire_lib
     parameter_defaults.cpp
     execute.cpp
     Drivers/run_afqmc.cpp
+    Drivers/run_afqmc_correlated.cpp
     Drivers/run_ftafqmc.cpp
     Propagators/AFQMCBasePropagator.cpp
     Walkers/WalkerSetBase.cpp
