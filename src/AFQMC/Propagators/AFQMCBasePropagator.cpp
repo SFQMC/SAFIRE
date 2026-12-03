@@ -15,6 +15,10 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 
+#include <array>
+#include <cmath>
+#include <functional>
+
 #include "config.h"
 #include "AFQMC/config.h"
 #include "IO/app_loggers.h"
@@ -377,9 +381,11 @@ void AFQMCBasePropagator<MEM>::Propagate(WalkerSet<MEM>& wset, RealType Eshift, 
   // 6. update weights/energy/etc, apply constrains/bounds/etc
   auto extra_time = timers.extra.start();
 
+  growth_sums = GrowthSums{};
   walker_update(wset, hybrid, free_projection, use_cp_constraint, dt, Eshift,
                 wfn->energy_offset(), new_overlaps, new_energies, meanfield_factor, hybrid_weight,
-                lower_cutoff_scale, upper_cutoff_scale, debug_verbosity, eloc_bound_stats);
+                lower_cutoff_scale, upper_cutoff_scale, debug_verbosity, eloc_bound_stats,
+                growth_sums);
 
   // 7. bound the weights, so that no single walker can dominate the population before the
   //    next branching
@@ -389,6 +395,14 @@ void AFQMCBasePropagator<MEM>::Propagate(WalkerSet<MEM>& wset, RealType Eshift, 
     wset.advanceHistoryPos();
   }
   extra_time.stop();
+}
+
+template<MEMORY_SPACE MEM>
+RealType AFQMCBasePropagator<MEM>::growthEnergy() const
+{
+  std::array<ComplexType, 2> sums{growth_sums.weighted_factor, growth_sums.weight};
+  mpi->comm.all_reduce_in_place_n(sums.data(), sums.size(), std::plus<>());
+  return growth_sums.Eshift - std::log((sums[0] / sums[1]).real()) / timestep;
 }
 
 /*

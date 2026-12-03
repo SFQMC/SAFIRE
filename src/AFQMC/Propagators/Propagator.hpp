@@ -71,6 +71,11 @@ public:
     return std::visit([&](auto&& a) { return a.number_of_cholesky_vectors(); }, var);
   }
 
+  RealType growthEnergy() const
+  {
+    return std::visit([&](auto&& a) { return a.growthEnergy(); }, var);
+  }
+
   template<class... Args>
   void set_rng_block_size(Args&&... args)
   {

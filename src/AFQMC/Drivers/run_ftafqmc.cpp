@@ -24,7 +24,6 @@
 #include "utilities/memory_utils.hpp"
 
 #include "AFQMC/config.h"
-#include "AFQMC/Drivers/average_energy.hpp"
 #include "AFQMC/Drivers/run_ftafqmc.hpp"
 #include "AFQMC/Utilities/AFQMCTimer.h"
 #include "AFQMC/Walkers/population_control.hpp"
@@ -105,7 +104,7 @@ void run_ftafqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
       }
 
       if(step < exec.equilibration_steps) {
-        Eshift += Eshift_relaxation_factor * (averagePseudoEnergy(mpi, wset, timestep) - Eshift);
+        Eshift += Eshift_relaxation_factor * (propagator.growthEnergy() - Eshift);
       }
 
       // resize stack pointers to match maximum buffer use
