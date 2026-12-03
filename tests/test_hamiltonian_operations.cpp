@@ -74,6 +74,9 @@ void hamiltonian_operations_hubbard_4x4_consistency(WALKER_TYPES h_symmetry, WAL
 
   // Build all supported variants from the same physical model.
   auto H_real   = tests::build_real3index<MEM>(mpi, spec);
+  // Cholesky tensors stored in single precision: agrees with H_real up to float rounding
+  auto H_real_sp = tests::build_real3index<MEM, float>(mpi, spec);
+  double const sp_tol = 1e-5;
   auto H_thc    = tests::build_thc<MEM>(mpi, spec);
   auto H_kp     = tests::build_kp3index<MEM>(mpi, spec);
   auto H_kpthc  = tests::build_kpthc<MEM>(mpi, spec);
@@ -120,6 +123,10 @@ void hamiltonian_operations_hubbard_4x4_consistency(WALKER_TYPES h_symmetry, WAL
   CHECK_THAT(E_thc, utils::Approx(E_ref));
   CHECK_THAT(E_kp, utils::Approx(E_ref));
 
+  auto E_sp = run_energy(H_real_sp);
+  print_e("Real3 single", E_sp);
+  CHECK_THAT(E_sp, utils::Approx(E_ref, sp_tol, sp_tol));
+
   if(with_model) {
     auto E_model = run_energy(*H_model);
     print_e("Model", E_model);
@@ -149,6 +156,8 @@ void hamiltonian_operations_hubbard_4x4_consistency(WALKER_TYPES h_symmetry, WAL
 
   CHECK_THAT(H1_thc, utils::Approx(H1_ref));
   CHECK_THAT(H1_kp, utils::Approx(H1_ref));
+  auto H1_sp = run_h1(H_real_sp);
+  CHECK_THAT(H1_sp, utils::Approx(H1_ref, sp_tol, sp_tol));
   if(with_model) {
     auto H1_model = run_h1(*H_model);
     CHECK_THAT(H1_model, utils::Approx(H1_ref));
@@ -192,6 +201,8 @@ void hamiltonian_operations_hubbard_4x4_consistency(WALKER_TYPES h_symmetry, WAL
 
   CHECK_THAT(V_thc, utils::Approx(V_ref));
   CHECK_THAT(V_kp, utils::Approx(V_ref));
+  auto V_sp = expand_vHS(run_vHS_of_vbias(H_real_sp));
+  CHECK_THAT(V_sp, utils::Approx(V_ref, sp_tol, sp_tol));
   if(with_model) {
     auto V_model = expand_vHS(run_vHS_of_vbias(*H_model));
     CHECK_THAT(V_model, utils::Approx(V_ref));

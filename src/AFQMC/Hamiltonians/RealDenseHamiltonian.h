@@ -39,7 +39,8 @@ class RealDenseHamiltonian
 public:
   RealDenseHamiltonian(const HamiltonianParameters& params)
       : fileName(params.filename),
-        max_memory_MB(params.max_memory)
+        max_memory_MB(params.max_memory),
+        mixed_precision(params.mixed_precision)
   {}
 
   HamiltonianType getHamType() const { return HamiltonianType::real_dense_factorized; }
@@ -53,6 +54,9 @@ protected:
   std::string fileName;
 
   int max_memory_MB;
+
+  // store the Cholesky tensors in single precision
+  bool mixed_precision;
 };
 
 } // namespace afqmc

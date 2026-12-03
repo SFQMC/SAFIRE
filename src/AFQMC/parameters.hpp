@@ -97,8 +97,11 @@ struct HamiltonianParameters {
   int max_memory{2000}; // MiB
   bool shift_1body{};
   int buffer_size{4096};
+  // store the Cholesky tensors in single precision; dense factorized hamiltonians only
+  bool mixed_precision{false};
 };
-SAFIRE_DEFINE_PARAMETERS(HamiltonianParameters, name, filename, max_memory, shift_1body, buffer_size);
+SAFIRE_DEFINE_PARAMETERS(HamiltonianParameters, name, filename, max_memory, shift_1body, buffer_size,
+                         mixed_precision);
 
 struct PropagatorParameters {
   std::string name{};

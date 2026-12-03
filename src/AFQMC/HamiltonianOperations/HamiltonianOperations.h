@@ -99,7 +99,8 @@ public:
 
   std::variant<THCOps<MEM,true>, THCOps<MEM,false>, KPTHCOps<MEM>,
                ModelHamOps<MEM,true>, ModelHamOps<MEM,false>,
-               Real3IndexFactorization<MEM>, KP3IndexFactorization<MEM>> var;
+               Real3IndexFactorization<MEM>, Real3IndexFactorization<MEM,float>,
+               KP3IndexFactorization<MEM>> var;
 };
 
 } // namespace afqmc

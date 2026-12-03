@@ -431,7 +431,10 @@ A Hamiltonian block describes a Hamiltonian used in SAFIRE. It can either be def
    * - **filename**
      - *required*
      - Path of the HDF5 file containing the Hamiltonian.
-    
+   * - **mixed_precision**
+     - ``false``
+     - Store the Cholesky vectors in single precision, which halves memory and improves performance, especially on GPU. Only supported for the :ref:`dense-cholesky` format.
+
 .. _walker_set_block:
 
 ``walker_sets``
