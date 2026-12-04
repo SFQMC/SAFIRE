@@ -39,6 +39,7 @@
 #include "mpi3/shared_communicator.hpp"
 #include "utilities/check.hpp"
 #include "numerics/device_kernels/cuda/probe.hpp"
+#include "nda/blas/interface/cublas_interface.hpp"
 
 
 namespace sfqmc {

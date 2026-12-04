@@ -301,6 +301,90 @@ void sdet_ops_operations()
     det_ops::orthogonalize(Q,ldet);
     det_ops::Log_Overlap(Q, Q, ovlp);
     CHECK_THAT(oref, utils::Approx(ovlp));
+
+    // log det(B^H B) = 2 Re log det R, whatever the phase convention of Q
+    memory::array<MEM,Type,1> ovlp_B(nwalk,Type(0.0));
+    det_ops::Log_Overlap(B, B, ovlp_B);
+    auto ldet_h = nda::to_host(ldet);
+    auto ovlp_B_h = nda::to_host(ovlp_B);
+    nda::array<RealType,1> two_ldet = 2.0 * nda::real(ldet_h);
+    nda::array<RealType,1> ldet_ref = nda::real(ovlp_B_h);
+    CHECK_THAT(two_ldet, utils::Approx(ldet_ref));
+  }
+
+  // Orthogonalize ill-conditioned walkers, stored like a WalkerSet with a gap between walkers:
+  // A_w = U diag(s) V^H with singular values from 1 down to 1e-12
+  {
+    const long M = 12;
+    const long n = 5;
+    const long ws = M*n + 7;
+    const Type pad = 7.0;
+
+    // orthonormal columns from the QR decomposition of a random matrix
+    auto random_isometry = [](long m, long k) {
+      nda::array<Type,2,nda::F_layout> X = utils::make_random<Type>(m, k);
+      nda::array<Type,1> tau(k);
+      nda::lapack::geqrf(X, tau);
+      nda::lapack::gqr(X, tau);
+      return X;
+    };
+
+    nda::array<RealType,1> s(n);
+    for(long i = 0; i < n; ++i) {
+      s(i) = std::pow(10.0, -12.0 * i / (n-1));
+    }
+    RealType const logdet_ref = nda::sum(nda::log(s));
+
+    nda::array<Type,2> storage(nwalk, ws);
+    storage() = pad;
+    nda::idx_map<3, 0, nda::C_stride_order<3>, nda::layout_prop_e::none> idxm({nwalk, M, n}, {ws, n, 1});
+    nda::array_view<Type,3> A_h(idxm, storage.data());
+    for(int w = 0; w < nwalk; ++w) {
+      auto U = random_isometry(M, n);
+      auto V = random_isometry(n, n);
+      for(long i = 0; i < M; ++i) {
+        for(long j = 0; j < n; ++j) {
+          Type a = 0.0;
+          for(long k = 0; k < n; ++k) {
+            a += U(i, k) * s(k) * std::conj(V(j, k));
+          }
+          A_h(w, i, j) = a;
+        }
+      }
+    }
+
+    memory::array<MEM,Type,2> storage_d(storage);
+    memory::array_view<MEM,Type,3> A_d(idxm, storage_d.data());
+    memory::array<MEM,Type,1> ldet(nwalk, Type(0.0));
+    det_ops::orthogonalize(A_d, ldet);
+
+    nda::array<Type,2> result = nda::to_host(storage_d);
+    nda::array_view<Type,3> Q(idxm, result.data());
+    auto ldet_h = nda::to_host(ldet);
+    nda::array<Type,2> eye(n, n);
+    eye() = 0.0;
+    for(long i = 0; i < n; ++i) {
+      eye(i, i) = 1.0;
+    }
+    for(int w = 0; w < nwalk; ++w) {
+      nda::array<Type,2> QQ(n, n);
+      for(long i = 0; i < n; ++i) {
+        for(long j = 0; j < n; ++j) {
+          Type q = 0.0;
+          for(long k = 0; k < M; ++k) {
+            q += std::conj(Q(w, k, i)) * Q(w, k, j);
+          }
+          QQ(i, j) = q;
+        }
+      }
+      CHECK_THAT(QQ, utils::Approx(eye, 1e-10, 1e-10));
+      CHECK_THAT(std::real(ldet_h(w)), utils::Approx(logdet_ref, 1e-3, 1e-6));
+    }
+
+    nda::array<Type,2> gap = result(all, range(M*n, ws));
+    nda::array<Type,2> gap_ref(nwalk, ws - M*n);
+    gap_ref() = pad;
+    CHECK_THAT(gap, utils::Approx(gap_ref));
   }
 
   // Finite temperature functions

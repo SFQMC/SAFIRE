@@ -6,6 +6,7 @@ target_sources(safire_lib
     complex_tools.cu
     construct_fields.cu
     determinants.cu
+    batch_pointers.cu
     accumulate.cu
     split_singular_vals.cu
     add_scalar.cu
