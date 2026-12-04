@@ -19,6 +19,7 @@
 
 #include "AFQMC/config.h"
 #include "AFQMC/Drivers/run_afqmc.hpp"
+#include "AFQMC/Drivers/run_afqmc_correlated.hpp"
 #include "AFQMC/Drivers/run_ftafqmc.hpp"
 #include "AFQMC/Drivers/average_energy.hpp"
 #include "AFQMC/Estimators/Estimators.hpp"
@@ -39,19 +40,6 @@
 namespace sfqmc::afqmc {
 
 namespace {
-
-// Seeds PSEUDO_ELOC_ from the components wfn.Energy(wset) just left on the walkers, so the
-// first propagation step does not read a zero old_eloc out of a freshly allocated walker set.
-template<typename WlkSet>
-void seedPseudoEnergy(WlkSet& wset) {
-  nda::array<ComplexType, 1> e1(wset.size()), exx(wset.size()), ej(wset.size());
-  wset.getProperty(E1_, e1);
-  wset.getProperty(EXX_, exx);
-  wset.getProperty(EJ_, ej);
-
-  nda::array<ComplexType, 1> eloc = e1 + exx + ej;
-  wset.setProperty(PSEUDO_ELOC_, eloc);
-}
 
 // assumes wfn.Energy(Wset) has been called
 // Then prints the energy breakdown
@@ -110,6 +98,15 @@ void execute_simulation(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commun
   // previous run has to go before the first stage writes
   if(mpi->comm.root()) {
     std::filesystem::remove(std::format("{}.results.h5", params.output_name));
+    // a correlated sampling stage writes the results of its further systems to files of their own, to which the
+    // same applies
+    for(auto const& stage : params.execute) {
+      if(stage.correlated_sampling) {
+        for(std::size_t m = 1; m <= stage.correlated_sampling->systems.size(); ++m) {
+          std::filesystem::remove(std::format("{}_cs{}.results.h5", params.output_name, m));
+        }
+      }
+    }
   }
   mpi->comm.barrier();
 
@@ -202,6 +199,14 @@ void execute_simulation(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commun
 
     if(finiteT) {
       run_ftafqmc<MEM>(*mpi, params.output_name, stage, Eshift, walker_set, wavefunction, propagator, estimators);
+    } else if(stage.correlated_sampling) {
+      // correlated sampling is implemented for host memory only (the device field generator cannot be copied)
+      if constexpr(MEM == HOST_MEMORY) {
+        run_afqmc_correlated<MEM>(mpi, params, stage, stage_index, Eshift, walker_set, wavefunction, propagator,
+                                  estimators, wavefunction_for, field_rng);
+      } else {
+        utils::check(false, "\"correlated_sampling\" is only implemented for host (CPU) runs.");
+      }
     } else {
       run_afqmc<MEM>(*mpi, params.output_name, stage, Eshift, walker_set, propagator, estimators);
     }
