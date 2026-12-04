@@ -681,6 +681,9 @@ def run_case(case: Case, test_type: TestType, out_root: Path, mpiexec: str,
         total_walkers = 50
 
     correlated = case.runparams.get("correlated_sampling")
+    if correlated and compute == "gpu":
+        print("  [skip] correlated sampling runs on the CPU only")
+        return None
     if correlated:
         correlated = {**correlated, "hamiltonian": INPUTS_ROOT / case.data_dir / correlated["hamiltonian"]}
 
