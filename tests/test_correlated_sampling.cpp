@@ -100,11 +100,11 @@ double max_abs_diff(nda::array<ComplexType, 1> const& a, nda::array<ComplexType,
 
 } // namespace
 
-/// Two identical systems: correlated sampling must propagate them identically. Without resets both systems run the
-/// same arithmetic on the same numbers, so they stay bitwise equal for every reference weight. With first, system 0
-/// branches on its own weights alone, as the standard run does, and stays bitwise equal to it. A reset recomputes
-/// system 1's overlaps and local energies, which on several ranks can differ from system 0's propagated values by
-/// rounding, and mean and max normalize the weights per system: these agree to rounding.
+/// Two identical systems: correlated sampling must propagate them identically. Both systems run the same arithmetic on
+/// the same numbers, and with first system 0 branches on its own weights alone, as the standard run does; mean and max
+/// normalize the weights per system, and a reset recomputes system 1's overlaps and local energies. The results are
+/// compared to a relative 1e-10, not bitwise: every wavefunction instance chooses between the dense and the sparse
+/// evaluation of G_IJ by timing both (ModelHamOps runtime optimization), so two instances can round differently.
 TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampling]")
 {
   auto& mpi       = utils::make_unit_test_mpi_context();
@@ -142,16 +142,8 @@ TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampli
       auto const e0    = energy_series(params.output_name + ".results.h5");
       auto const e1    = energy_series(params.output_name + "_cs1.results.h5");
       double const tol = 1e-10 * std::abs(e_ref(0));
-      if(c.reset_interval == 0) {
-        CHECK(max_abs_diff(e0, e1) == 0.0);
-      } else {
-        CHECK(max_abs_diff(e0, e1) < tol);
-      }
-      if(c.reference == CSReferenceWeight::first) {
-        CHECK(max_abs_diff(e0, e_ref) == 0.0);
-      } else {
-        CHECK(max_abs_diff(e0, e_ref) < tol);
-      }
+      CHECK(max_abs_diff(e0, e1) < tol);
+      CHECK(max_abs_diff(e0, e_ref) < tol);
     }
     mpi->comm.barrier();
   }
