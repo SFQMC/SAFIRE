@@ -36,8 +36,17 @@
 namespace sfqmc {
 namespace arch
 {
+  namespace {
+  // whether init set up a device for this run
+  bool device_initialized = false;
+  }
+
   void check_device_configuration() { cuda::check_device_configuration(); }
-  void device_synchronize() { cuda::cuda_check(cudaDeviceSynchronize(), "cudaDeviceSynchronize()"); }
+  void device_synchronize() {
+    if(device_initialized) {
+      cuda::cuda_check(cudaDeviceSynchronize(), "cudaDeviceSynchronize()");
+    }
+  }
 }
 }
 
@@ -61,7 +70,10 @@ void init([[maybe_unused]] bool use_gpu)
 {
   sfqmc::utils::init_threading();
 #if defined(ENABLE_CUDA)
-  if(use_gpu) { cuda::init(); }
+  if(use_gpu) {
+    cuda::init();
+    device_initialized = true;
+  }
 #endif
 
   // setup shared memory, memory buffers, etc, etc
