@@ -224,6 +224,10 @@ def write_input(path: Path, hamil_file: Path, wfn_file: Path, walker: SpinSymm,
         "steps": steps,
         "num_walkers": num_walkers,
     }
+    if snapshot:
+        # unset, the propagator picks a dense or sparse P1 by timing it, and the sparse cut changes
+        # the walkers at roundoff, so a snapshot pins the sparse P1 it was recorded with
+        execute["propagator"] = {"denseP1": False}
     if observables:
         execute["estimators"] = {
             "mixed": {
