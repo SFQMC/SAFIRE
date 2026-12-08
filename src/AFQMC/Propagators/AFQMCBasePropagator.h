@@ -17,7 +17,8 @@
 #pragma once
 
 #include <cmath>
-#include <format>
+#include <optional>
+#include <variant>
 #include <vector>
 
 #include "IO/app_loggers.h"
@@ -37,10 +38,14 @@ namespace sfqmc
 {
 namespace afqmc
 {
-/*
- * Base AFQMC propagator.
- * For all hamiltonians that only use a dense vHS. For model hamiltonians, use AFQMCModelPropagator.
- */
+
+// The 1-body propagator, one matrix per spin, dense or sparse, real or complex
+template<MEMORY_SPACE MEM>
+using OneBodyPropagator = std::variant<memory::const_shared_array<MEM, ComplexType, 3>,
+                                       memory::const_shared_array<MEM, RealType, 3>,
+                                       nda::array<PsiT_Matrix_t<ComplexType, MEM>, 1>,
+                                       nda::array<PsiT_Matrix_t<RealType, MEM>, 1>>;
+
 template<MEMORY_SPACE MEM>
 class AFQMCBasePropagator
 {
@@ -52,124 +57,7 @@ public:
                       std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi_,
                       Wavefunction<MEM>& wfn_,
                       std::shared_ptr<utils::RandomGenerator_t<MEM>> r,
-                      double dt)
-      : mpi(mpi_),
-        wfn(std::addressof(wfn_)),
-        P1s(0),
-        P1s_inv(0),
-        rng(r),
-        FieldTypes(wfn->getFieldTypes()),
-#if defined(ENABLE_DEVICE)
-        FieldTypes_dev(FieldTypes()),
-#endif
-        rng_block_size(wfn->number_of_cholesky_vectors()),
-        timestep(dt)
-  {
-    app_log(1, section(std::format("Initializing Propagator \"{}\"", params.name)));
-
-    utils::check(bool(mpi), "Error: Null mpi_context.");
-    auto [nspins_in_vHS, npol_in_vHS] = wfn->vHS_dims();
-    app_log(1,"vHS dimensions: nspins = {}, npol = {}", nspins_in_vHS, npol_in_vHS);
-    auto hamtype(wfn->getHamType());
-    vbias_bound        = resolved(params.vbias_bound, "vbias_bound");
-    upper_cutoff_scale = resolved(params.upper_cutoff_scale, "upper_cutoff_scale");
-    lower_cutoff_scale = resolved(params.lower_cutoff_scale, "lower_cutoff_scale");
-    denseP2            = resolved(params.denseP2, "denseP2");
-
-    order               = params.taylor_n;
-    weight_bound_floor    = params.weight_bound_floor;
-    weight_bound_fraction = params.weight_bound_fraction;
-    subtractMF         = params.subtractMF;
-    hybrid              = params.hybrid;
-    printP1eV           = params.printP1eigval;
-    if(not mpi->comm.root()) printP1eV = false;
-    free_projection     = params.free_projection;
-    denseP1             = params.denseP1;
-    debug_verbosity     = params.debug_verbosity;
-    natural_shift       = params.natural_shift;
-    use_cp_constraint   = params.use_cp_constraint;
-    project_force_bias      = params.project_force_bias;
-
-    utils::check(!free_projection || hybrid, "BasePropagator: free_projection requires hybrid = true.");
-    utils::check(weight_bound_floor > 0.0, "weight_bound_floor must be positive, got {}",
-                 weight_bound_floor);
-    utils::check(weight_bound_fraction > 0.0 && weight_bound_fraction <= 1.0,
-                 "weight_bound_fraction must be in (0,1], got {}", weight_bound_fraction);
-
-    utils::check(denseP2 or hamtype == HamiltonianType::model_hamiltonian, "denseP2=false only allowed with ModelHamiltonian.");
-
-    if ((hamtype == HamiltonianType::kp_factorized || hamtype == HamiltonianType::kpthc) && denseP1)
-    {
-      app_error("dense Ham. with kpoints");
-      utils::check(false,"BasePropagator: set denseP1 to false");
-    }
-
-    app_log(1,"energy offset (E0): {}", wfn->energy_offset());
-    app_log(1,"cutoff scales (upper/lower): {} / {}", upper_cutoff_scale, lower_cutoff_scale);
-    app_log(1,"weight bound: max({}, {} * target population) per walker",
-            weight_bound_floor, weight_bound_fraction);
-    if(denseP1)
-      app_log(1,"Using dense 1-body propagator");
-    else
-      app_log(1,"Using sparse 1-body propagator");
-    if(denseP2)
-      app_log(1,"Using dense 2-body propagator (vHS)");
-    else
-      app_log(1,"Using sparse 2-body propagator (vHS)");
-
-    if(nspins_in_vHS>1) 
-      app_log(1, "Using a spin-dependent vHS.");
-    if(npol_in_vHS>1) 
-      app_log(1, "Using a polarization-dependent vHS.");
-
-    if (hybrid)
-      app_log(1,"Using hybrid method to calculate the weights during the propagation.");
-    else
-      app_log(1,"Using local energy method to calculate the weights during the propagation.");
-    if(natural_shift)
-      app_log(1, "Using natural shifts with discrete propagators. ");
-
-    if (debug_verbosity) {
-      app_warning("Using debug verbosity. THIS WILL GENERATE A LOT OF OUTPUT. Intended for debugging purposes with a few walkers only.");
-    }
-
-    // read orbital matrix if excited state propagator
-    excitedState = false;
-    // Excited-state propagator is disabled pending re-implementation (it was an
-    // abort-only stub).
-    /*
-    if (excited_file != "" && i_ >= 0 && a_ >= 0)
-    {
-      if (i_ < NMO && a_ < NMO)
-      {
-        if (i_ >= nup || a_ < nup)
-          utils::check(false," Errors: Inconsistent excited orbitals for alpha electrons. ");
-        excitedState        = true;
-        maxOccupExtendedMat = {a_, ndown};
-        numExcitations      = {1, 0};
-        excitations.push_back({i_, a_});
-      }
-      else if (i_ >= NMO && a_ >= NMO)
-      {
-        if (i_ >= NMO + ndown || a_ < NMO + ndown)
-          utils::check(false," Errors: Inconsistent excited orbitals for beta electrons. ");
-        excitedState        = true;
-        maxOccupExtendedMat = {nup, a_ - NMO};
-        numExcitations      = {0, 1};
-        excitations.push_back({i_ - NMO, a_ - NMO});
-      }
-      else
-      {
-        utils::check(false," Errors: Inconsistent excited orbitals. ");
-      }
-      utils::check(false," Error: Finish implementation. ");
-      // read from hdf5
-      //readWfn(excited_file, excitedOrbMat_, NMO, maxOccupExtendedMat.first, maxOccupExtendedMat.second);
-    }
-    */
-
-    generateP1();
-  }
+                      double dt);
 
   void Propagate(WalkerSet<MEM>& wset, RealType Eshift, int nt = 0);
 
@@ -243,35 +131,20 @@ public:
 
 
 private:
-  // constructs the 1-body hamiltonian for the timestep of this propagator and generates the
-  // propagator. If Pinv = true, the routine also builds the inverse of the propagator and
-  // stores it in P1d_inv/P1s_inv.
-  void generateP1(bool Pinv = false);
-
   // mpi_context
   std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi;
 
   Wavefunction<MEM>* wfn = nullptr;
 
-  // 1Body propagator in sparse and dense forms
-  bool denseP1 = false;
+  // forces a dense or sparse 1-body propagator; unset, the faster one is used
+  std::optional<bool> denseP1;
   // vHS in sparse and dense forms
   // Only ModelHamiltonian has sparse vHS
   bool denseP2 = true;
-  // P1s[ispin](npol*NMO,npol*NMO)
-  nda::array<PsiT_Matrix<MEM>, 1> P1s;
-  // P1d[ispin,npol*NMO,npol*NMO]
-  memory::const_shared_array<MEM, ComplexType, 3> P1d;
-
-  // used to propagate operator orbitals
-  nda::array<PsiT_Matrix<MEM>, 1> P1s_inv;
-  memory::const_shared_array<MEM, ComplexType, 3> P1d_inv;
-
-  // Real copies of P1s/P1s_inv, set on the host when the 1-body propagator is real (e.g. lattice
-  // models): a real P1 acts on the real and imaginary parts of the walkers at once, a quarter
-  // of the flops. Empty otherwise.
-  nda::array<PsiT_Matrix_t<RealType,MEM>, 1> P1s_real;
-  nda::array<PsiT_Matrix_t<RealType,MEM>, 1> P1s_inv_real;
+  // P1(ispin) = exp(-H1(ispin)/2)
+  OneBodyPropagator<MEM> P1;
+  // exp(+H1/2), to propagate operator orbitals; built on first use
+  std::optional<OneBodyPropagator<MEM>> P1_inv;
 
   memory::const_shared_array<MEM, ComplexType, 1> vMF;
 

@@ -17,6 +17,7 @@
 
 #include <array>
 #include <cmath>
+#include <format>
 #include <functional>
 
 #include "config.h"
@@ -38,209 +39,304 @@ namespace sfqmc
 namespace afqmc
 {
 
-/*
- * Constructs the various 1-body propagators for the timestep of this propagator.
- * The forward-direction propagators are always constructed. If Pinv is true, the
- * backward-direction propagators, P1x_inv, are constructed as well.
- */
-template<MEMORY_SPACE MEM>
-void AFQMCBasePropagator<MEM>::generateP1(bool Pinv)
+namespace
 {
-  using nda::range;
-  auto all = range::all;
-  bool build_inv = Pinv or ( P1s_inv.size() > 0 ? (P1s_inv(0).capacity() > 0) : false );
-  const int NMO = wfn->getNMO();
-  const double dt = timestep;
-  const WALKER_TYPES walker_type = wfn->getWalkerType();
 
-  app_log(1, "\n  - Generating a new 1-body propagator with timestep: {}",dt);
+// exp(-H1(s)/2) for each spin s of the hermitian H1, which only the root reads. P1 is real if H1 is,
+// and dense or sparse as `dense` forces, or else whichever applies faster to walkers. Collective.
+template<MEMORY_SPACE MEM>
+OneBodyPropagator<MEM> generateP1(utils::mpi_context_t<mpi3::communicator>& mpi,
+                                  nda::array<ComplexType,3> const& H1, std::optional<bool> dense,
+                                  bool print_eigenvalues)
+{
+  auto all = nda::range::all;
 
-  // update hamiltonian factorization parameters if needed (e.g. in discrete factorization)
+  // a real H1 is exponentiated in real arithmetic, which leaves no roundoff in the imaginary part
+  int real = 0;
+  if(mpi.comm.root()) {
+    real = nda::max_element(nda::abs(nda::imag(H1))) <= 1e-14 * nda::max_element(nda::abs(H1));
+  }
+  mpi.comm.broadcast_n(&real, 1, 0);
+
+  auto build = [&]<typename T>(nda::array<T,3> const& X) -> OneBodyPropagator<MEM> {
+    memory::const_shared_array<MEM,T,3> Pd = memory::share_from_root(mpi, [&] {
+      nda::array<T,3> P(X.shape());
+      for(int s = 0; s < X.extent(0); ++s) {
+        P(s,all,all) = math::exp_hermitian(X(s,all,all), print_eigenvalues);
+      }
+      return memory::to_memory_space<MEM>(std::move(P));
+    });
+    if(dense.has_value() && *dense) {
+      return Pd;
+    }
+
+    long nspin = Pd().extent(0);
+    nda::array<PsiT_Matrix_t<T,MEM>,1> Ps(nspin);
+    for(long s = 0; s < nspin; ++s) {
+      Ps(s) = math::sparse::to_csr<MEM,int,int>(Pd()(s,all,all), 1e-8);
+    }
+    if(dense.has_value()) {
+      return Ps;
+    }
+
+    // the root times both on a block of walker columns, and all ranks follow its choice
+    int use_dense = 0;
+    if(mpi.comm.root()) {
+      constexpr long ncols = 128;
+      long M = Pd().extent(1);
+      memory::buffered_array<MEM,ComplexType,3> S(1, M, ncols);
+      memory::buffered_array<MEM,ComplexType,3> PS(1, M, ncols);
+      S() = 1.0;
+      double t_dense = utils::function_timer<MEM>([&] { math::product(Pd()(0,all,all), S, PS); },
+                                                  utils::autotune_executions);
+      double t_sparse = utils::function_timer<MEM>([&] { math::product(Ps(0), S, PS); },
+                                                   utils::autotune_executions);
+      use_dense = t_dense < t_sparse;
+      app_log(1, "  - {} 1-body propagator, applied to {} columns in {} s dense and {} s sparse; using {}",
+              (real ? "Real" : "Complex"), ncols, t_dense, t_sparse, (use_dense ? "dense" : "sparse"));
+    }
+    mpi.comm.broadcast_n(&use_dense, 1, 0);
+    if(use_dense) {
+      return Pd;
+    }
+    return Ps;
+  };
+
+  if(real) {
+    return build(nda::array<RealType,3>(-0.5 * nda::real(H1)));
+  }
+  return build(nda::array<ComplexType,3>(-0.5 * H1));
+}
+
+// The hermitian 1-body hamiltonian H1 = dt*(h + vn0 + sum_n vMF[n] vn) of wfn, one matrix per spin of
+// its walker type, on the root, and an empty array elsewhere
+template<MEMORY_SPACE MEM>
+nda::array<ComplexType,3> generateH1(utils::mpi_context_t<mpi3::communicator>& mpi, Wavefunction<MEM>& wfn,
+                                     double dt, memory::const_shared_array<MEM,ComplexType,1> const& vMF)
+{
+  app_log(1, "\n  - Generating a new 1-body propagator with timestep: {}", dt);
+  nda::array<ComplexType,3> H1;
+  if(!mpi.comm.root()) {
+    return H1;
+  }
+
+  const int NMO = wfn.getNMO();
+  const WALKER_TYPES walker_type = wfn.getWalkerType();
+  int nspin = walker_type == COLLINEAR ? 2 : 1;
+  int npol  = walker_type == NONCOLLINEAR ? 2 : 1;
+  auto vMF_h = nda::to_host(vMF());
+  H1 = wfn.getOneBodyPropagatorMatrix(dt, vMF_h);
+  utils::check_shape(H1, "H1", nspin, npol*NMO, npol*NMO);
+
+  memory::buffered_array<HOST_MEMORY, ComplexType, 3> H1tmp{H1};
+  math::hermitize(H1);
+  nda::tensor::add(1, H1, -1, H1tmp);
+  if(nda::linalg::norm(nda::flatten(H1tmp())) > 1e-5) {
+    app_warning("H1 is not hermitian!");
+  }
+  return H1;
+}
+
+// The mean-field potential vMF that the propagator subtracts from the fields; zero unless `subtract`.
+// Also updates the potentials of the discrete propagators of wfn for the timestep dt. Collective.
+template<MEMORY_SPACE MEM>
+memory::const_shared_array<MEM,ComplexType,1> generate_vMF(utils::mpi_context_t<mpi3::communicator>& mpi,
+                                                          Wavefunction<MEM>& wfn, double dt, bool subtract,
+                                                          bool natural_shift)
+{
+  const int NMO = wfn.getNMO();
+  const WALKER_TYPES walker_type = wfn.getWalkerType();
+  const long nCV = wfn.number_of_cholesky_vectors();
+  const nda::array<int,1> field_types = wfn.getFieldTypes();
+  auto is_discrete = [&](long n) {
+    PropagatorTypes p = PropagatorTypes(field_types(n));
+    return p == DiscreteChargePropagator || p == DiscreteSpinPropagator;
+  };
+
   bool discrete_propg = false;
-  for ( int i=0; i<FieldTypes.size(); i++ ) {
-    int v(FieldTypes[i]);
-    if( (PropagatorTypes(v) == DiscreteChargePropagator) or
-        (PropagatorTypes(v) == DiscreteSpinPropagator) ) {
+  for(long n = 0; n < field_types.size(); ++n) {
+    if(is_discrete(n)) {
       discrete_propg = true;
       break;
     }
   }
-  long nCV = wfn->number_of_cholesky_vectors();
 
-  // discrete propagators setup their own vMF
+  // discrete propagators set up their own vMF from the mean-field densities <n_i>
   memory::buffered_array<MEM,ComplexType,1> vMF_discrete(nCV);
   if(discrete_propg) {
-    int npol         = walker_type == NONCOLLINEAR ? 2 : 1;
+    int npol = walker_type == NONCOLLINEAR ? 2 : 1;
     nda::array<ComplexType,1> nMF(2*NMO, ComplexType(0.0));
-    // setup sparse vector to generate <nI>
-    auto Gmf_shm = wfn->G_MF();
-    if(mpi->comm.root()) {
-      auto Gmf = nda::to_host(Gmf_shm()); 
-      for(int i=0; i<npol*NMO; i++)
+    auto Gmf_shm = wfn.G_MF();
+    if(mpi.comm.root()) {
+      auto Gmf = nda::to_host(Gmf_shm());
+      for(int i = 0; i < npol*NMO; i++) {
         nMF(i) = Gmf(0,i,i);
-      if(walker_type == COLLINEAR)
-        for(int i=0; i<NMO; i++)
+      }
+      if(walker_type == COLLINEAR) {
+        for(int i = 0; i < NMO; i++) {
           nMF(i+NMO) = Gmf(1,i,i);
+        }
+      }
     }
-    mpi->broadcast(nMF);
-    wfn->update_potentials(dt,nMF,vMF_discrete,natural_shift);
+    mpi.broadcast(nMF);
+    wfn.update_potentials(dt, nMF, vMF_discrete, natural_shift);
   }
 
-  // calculate vMF for the current time step
   memory::buffered_array<MEM,ComplexType,1> vt(nCV);
-  vt() = ComplexType(0.0);
-  if (subtractMF)
-  {
-    auto hamtype(wfn->getHamType());
-    // collective call
-    wfn->vMF(vt, dt);
-    if(hamtype == HamiltonianType::model_hamiltonian) {
+  vt() = 0.0;
+  if(subtract) {
+    // collective
+    wfn.vMF(vt, dt);
+    if(wfn.getHamType() == HamiltonianType::model_hamiltonian) {
       // depending on charge/spin, you should also set imag/real parts to zero
-      // overwrite vMF if needed
       if(discrete_propg) {
-        for ( int i=0; i<FieldTypes.size(); i++ ) {
-          int v(FieldTypes(i));
-          if( (PropagatorTypes(v) == DiscreteChargePropagator) or
-              (PropagatorTypes(v) == DiscreteSpinPropagator) ) {
-            vt(nda::range(i,i+1)) = vMF_discrete(nda::range(i,i+1));
+        for(long n = 0; n < field_types.size(); ++n) {
+          if(is_discrete(n)) {
+            vt(nda::range(n,n+1)) = vMF_discrete(nda::range(n,n+1));
           }
         }
       }
     } else {
-      // continuous propagator, charge decomposition. vt should be real
+      // continuous propagator, charge decomposition: vt is real
       math::zero_imag(vt);
     }
   }
-  vMF = memory::share_from_root(*mpi, [&] { return memory::array<MEM,ComplexType,1>(vt()); });
+  return memory::share_from_root(mpi, [&] { return memory::array<MEM,ComplexType,1>(vt()); });
+}
 
-  if(mpi->comm.root()) {
-    auto v_h = nda::to_host(vMF());
-    RealType vmax = 0;
-    for (int i = 0; i < v_h.size(); i++)
-      vmax = std::max(vmax, std::abs(v_h(i)));
-    app_log(1," Largest component of Mean-field subtraction potential: {}",vmax);
-    if (vmax > vbias_bound) {
-      app_warning(" WARNING: Mean-field subtraction potential has components outside vbias_bound.");
-      app_warning("          Consider increasing vbias_bound. max(vMF[n])={}, vbias_bound={} ",
-  		    vmax,vbias_bound);
-    }
+} // namespace
+
+template<MEMORY_SPACE MEM>
+AFQMCBasePropagator<MEM>::AFQMCBasePropagator(const PropagatorParameters& params,
+                                              std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi_,
+                                              Wavefunction<MEM>& wfn_,
+                                              std::shared_ptr<utils::RandomGenerator_t<MEM>> r,
+                                              double dt)
+    : mpi(mpi_),
+      wfn(std::addressof(wfn_)),
+      rng(r),
+      FieldTypes(wfn->getFieldTypes()),
+#if defined(ENABLE_DEVICE)
+      FieldTypes_dev(FieldTypes()),
+#endif
+      rng_block_size(wfn->number_of_cholesky_vectors()),
+      timestep(dt)
+{
+  app_log(1, section(std::format("Initializing Propagator \"{}\"", params.name)));
+
+  utils::check(bool(mpi), "Error: Null mpi_context.");
+  auto [nspins_in_vHS, npol_in_vHS] = wfn->vHS_dims();
+  app_log(1,"vHS dimensions: nspins = {}, npol = {}", nspins_in_vHS, npol_in_vHS);
+  auto hamtype(wfn->getHamType());
+  vbias_bound        = resolved(params.vbias_bound, "vbias_bound");
+  upper_cutoff_scale = resolved(params.upper_cutoff_scale, "upper_cutoff_scale");
+  lower_cutoff_scale = resolved(params.lower_cutoff_scale, "lower_cutoff_scale");
+  denseP2            = resolved(params.denseP2, "denseP2");
+
+  order               = params.taylor_n;
+  weight_bound_floor    = params.weight_bound_floor;
+  weight_bound_fraction = params.weight_bound_fraction;
+  subtractMF         = params.subtractMF;
+  hybrid              = params.hybrid;
+  printP1eV           = params.printP1eigval;
+  if(not mpi->comm.root()) printP1eV = false;
+  free_projection     = params.free_projection;
+  denseP1             = params.denseP1;
+  debug_verbosity     = params.debug_verbosity;
+  natural_shift       = params.natural_shift;
+  use_cp_constraint   = params.use_cp_constraint;
+  project_force_bias      = params.project_force_bias;
+
+  utils::check(!free_projection || hybrid, "BasePropagator: free_projection requires hybrid = true.");
+  utils::check(weight_bound_floor > 0.0, "weight_bound_floor must be positive, got {}",
+               weight_bound_floor);
+  utils::check(weight_bound_fraction > 0.0 && weight_bound_fraction <= 1.0,
+               "weight_bound_fraction must be in (0,1], got {}", weight_bound_fraction);
+
+  utils::check(denseP2 or hamtype == HamiltonianType::model_hamiltonian, "denseP2=false only allowed with ModelHamiltonian.");
+
+  app_log(1,"energy offset (E0): {}", wfn->energy_offset());
+  app_log(1,"cutoff scales (upper/lower): {} / {}", upper_cutoff_scale, lower_cutoff_scale);
+  app_log(1,"weight bound: max({}, {} * target population) per walker",
+          weight_bound_floor, weight_bound_fraction);
+  if(denseP2)
+    app_log(1,"Using dense 2-body propagator (vHS)");
+  else
+    app_log(1,"Using sparse 2-body propagator (vHS)");
+
+  if(nspins_in_vHS>1)
+    app_log(1, "Using a spin-dependent vHS.");
+  if(npol_in_vHS>1)
+    app_log(1, "Using a polarization-dependent vHS.");
+
+  if (hybrid)
+    app_log(1,"Using hybrid method to calculate the weights during the propagation.");
+  else
+    app_log(1,"Using local energy method to calculate the weights during the propagation.");
+  if(natural_shift)
+    app_log(1, "Using natural shifts with discrete propagators.");
+
+  if (debug_verbosity) {
+    app_warning("Using debug verbosity. THIS WILL GENERATE A LOT OF OUTPUT. Intended for debugging purposes with a few walkers only.");
   }
-  mpi->comm.barrier();
 
-  // assemble H1(i,j) = dt * (h(i,j) + vn0(i,j) + sum_n vMF[n]*vn(i,j,n))
-  // H1 should have the same spin structure as walker_type
-  int nspin = walker_type == COLLINEAR ? 2 : 1;
-  int npol  = walker_type == NONCOLLINEAR ? 2 : 1;
+  // read orbital matrix if excited state propagator
+  excitedState = false;
+  // Excited-state propagator is disabled pending re-implementation (it was an
+  // abort-only stub).
+  /*
+  if (excited_file != "" && i_ >= 0 && a_ >= 0)
+  {
+    if (i_ < NMO && a_ < NMO)
+    {
+      if (i_ >= nup || a_ < nup)
+        utils::check(false," Errors: Inconsistent excited orbitals for alpha electrons. ");
+      excitedState        = true;
+      maxOccupExtendedMat = {a_, ndown};
+      numExcitations      = {1, 0};
+      excitations.push_back({i_, a_});
+    }
+    else if (i_ >= NMO && a_ >= NMO)
+    {
+      if (i_ >= NMO + ndown || a_ < NMO + ndown)
+        utils::check(false," Errors: Inconsistent excited orbitals for beta electrons. ");
+      excitedState        = true;
+      maxOccupExtendedMat = {nup, a_ - NMO};
+      numExcitations      = {0, 1};
+      excitations.push_back({i_ - NMO, a_ - NMO});
+    }
+    else
+    {
+      utils::check(false," Errors: Inconsistent excited orbitals. ");
+    }
+    utils::check(false," Error: Finish implementation. ");
+    // read from hdf5
+    //readWfn(excited_file, excitedOrbMat_, NMO, maxOccupExtendedMat.first, maxOccupExtendedMat.second);
+  }
+  */
 
-  // H1 is in host
-  nda::array<ComplexType,3> H1;
+  vMF = generate_vMF<MEM>(*mpi, *wfn, timestep, subtractMF, natural_shift);
   if(mpi->comm.root()) {
     auto vMF_h = nda::to_host(vMF());
-    H1 = wfn->getOneBodyPropagatorMatrix(dt, vMF_h);
-
-    utils::check(H1.shape() == std::array<long,3>{nspin,npol*NMO,npol*NMO}, "Shape mismatch.");
-
-    memory::buffered_array<HOST_MEMORY, ComplexType, 3> H1tmp{H1};
-
-    math::hermitize(H1);
-
-    nda::tensor::add(1, H1, -1, H1tmp);
-    if(nda::linalg::norm(nda::flatten(H1tmp())) > 1e-5) {
-      app_warning("H1 is not hermitian!");
+    RealType vmax = 0;
+    for(long n = 0; n < vMF_h.size(); ++n) {
+      vmax = std::max(vmax, std::abs(vMF_h(n)));
     }
-
-    nda::tensor::scale(ComplexType(-0.5),H1);
-  }
-  auto exp_H1 = [&] {
-    nda::array<ComplexType,3> P(nspin,npol*NMO,npol*NMO);
-    for(int i=0; i<nspin; ++i) {
-      P(i,all,all) = math::exp_hermitian(H1(i,all,all), printP1eV);
-    }
-    return memory::to_memory_space<MEM>(std::move(P));
-  };
-  P1d = memory::share_from_root(*mpi, exp_H1);
-  if(build_inv) {
-    if(mpi->comm.root()) {
-      nda::tensor::scale(ComplexType(-1.0),H1);
-    }
-    P1d_inv = memory::share_from_root(*mpi, exp_H1);
-  }
-
-  if(P1s.size() != nspin) P1s.resize(nspin); 
-  for(int i=0; i<nspin; i++) 
-    P1s(i) = math::sparse::to_csr<MEM>(P1d()(i,all,all),1e-8); 
-  if(build_inv) { 
-    if(P1s_inv.size() != nspin) P1s_inv.resize(nspin); 
-    for(int i=0; i<nspin; i++) 
-      P1s_inv(i) = math::sparse::to_csr<MEM>(P1d_inv()(i,all,all),1e-8); 
-  }
-
-  // a real H1 still leaves roundoff in the imaginary part of its eigenvector-based exponential
-  auto is_real = [](auto const& P) {
-    auto vals = nda::to_host(P.values());
-    RealType vmax = 0.0, imax = 0.0;
-    for(auto v : vals) {
-      vmax = std::max(vmax, std::abs(v));
-      imax = std::max(imax, std::abs(v.imag()));
-    }
-    return imax <= 1e-14 * vmax;
-  };
-  auto to_real_csr = [&](auto const& Pd) {
-    nda::array<RealType,2> Pr = nda::real(nda::to_host(Pd));
-    return math::sparse::to_csr<MEM,int,int>(Pr,1e-8);
-  };
-  P1s_real.resize(0);
-  P1s_inv_real.resize(0);
-  if constexpr (MEM == HOST_MEMORY) {
-    bool real_P1 = true;
-    for(int i=0; i<nspin; i++) {
-      real_P1 = real_P1 && is_real(P1s(i));
-      if(build_inv) {
-        real_P1 = real_P1 && is_real(P1s_inv(i));
-      }
-    }
-    if(real_P1 && !denseP1) {
-      app_log(1, "  - The 1-body propagator is real, applying it in real arithmetic");
-      P1s_real.resize(nspin);
-      for(int i=0; i<nspin; i++) {
-        P1s_real(i) = to_real_csr(P1d()(i,all,all));
-      }
-      if(build_inv) {
-        P1s_inv_real.resize(nspin);
-        for(int i=0; i<nspin; i++) {
-          P1s_inv_real(i) = to_real_csr(P1d_inv()(i,all,all));
-        }
-      }
+    app_log(1, "Largest component of Mean-field subtraction potential: {}", vmax);
+    if(vmax > vbias_bound) {
+      app_warning("WARNING: Mean-field subtraction potential has components outside vbias_bound.");
+      app_warning("         Consider increasing vbias_bound. max(vMF[n])={}, vbias_bound={}", vmax, vbias_bound);
     }
   }
-  mpi->comm.barrier();
-
+  P1 = generateP1<MEM>(*mpi, generateH1(*mpi, *wfn, timestep, vMF), denseP1, printP1eV);
 }
 
 template<MEMORY_SPACE MEM>
 template<char TA, typename VHS_t>
 void AFQMCBasePropagator<MEM>::apply_propagators(WalkerSet<MEM>& wset, VHS_t const& v, bool P1inv)
 {
-  if constexpr (MEM == HOST_MEMORY) {
-    auto const& P1r = (P1inv ? P1s_inv_real : P1s_real);
-    if(P1r.size() > 0) {
-      det_ops::Propagate<MEM,TA>(wset,P1r(),v,order);
-      return;
-    }
-  }
-  if(P1inv) {
-    if(denseP1) {
-      det_ops::Propagate<MEM,TA>(wset,P1d_inv(),v,order);
-    } else {
-      det_ops::Propagate<MEM,TA>(wset,P1s_inv(),v,order);
-    }
-  } else {
-    if(denseP1) {
-      det_ops::Propagate<MEM,TA>(wset,P1d(),v,order);
-    } else {
-      det_ops::Propagate<MEM,TA>(wset,P1s(),v,order);
-    }
-  }
+  std::visit([&](auto const& P) { det_ops::Propagate<MEM,TA>(wset, P(), v, order); },
+             P1inv ? *P1_inv : P1);
 }
 
 template<MEMORY_SPACE MEM>
@@ -249,42 +345,13 @@ void AFQMCBasePropagator<MEM>::apply_propagators(WALKER_TYPES wtype, int npol,
                                                  Mat3&& Xa, Mat3&& Xb,
                                                  VHS_t const& v, bool P1inv)
 {
-  if constexpr (MEM == HOST_MEMORY) {
-    auto const& P1r = (P1inv ? P1s_inv_real : P1s_real);
-    if(P1r.size() > 0) {
-      if(wtype == COLLINEAR) {
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,Xb,P1r(),v,order);
-      } else {
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,P1r(),v,order);
-      }
-      return;
-    }
-  }
-  if(P1inv) {
-    if(denseP1) {
-      if(wtype == COLLINEAR)
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,Xb,P1d_inv(),v,order);
-      else
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,P1d_inv(),v,order);
+  std::visit([&](auto const& P) {
+    if(wtype == COLLINEAR) {
+      det_ops::Propagate<MEM,TA>(wtype, npol, Xa, Xb, P(), v, order);
     } else {
-      if(wtype == COLLINEAR)
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,Xb,P1s_inv(),v,order);
-      else
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,P1s_inv(),v,order);
+      det_ops::Propagate<MEM,TA>(wtype, npol, Xa, P(), v, order);
     }
-  } else {
-    if(denseP1) {
-      if(wtype == COLLINEAR)
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,Xb,P1d(),v,order);
-      else
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,P1d(),v,order);
-    } else {
-      if(wtype == COLLINEAR)
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,Xb,P1s(),v,order);
-      else
-        det_ops::Propagate<MEM,TA>(wtype,npol,Xa,P1s(),v,order);
-    }
-  }
+  }, P1inv ? *P1_inv : P1);
 }
 
 /*
@@ -572,9 +639,9 @@ void AFQMCBasePropagator<MEM>::PropagateOperators(int nsteps, WalkerSet<MEM>& ws
   utils::check(Fields.extent(0) == nwalk and Fields.extent(2) == nCV, "Size mismatch");
   utils::check(nsteps > 0, "Error in PropagateOperators: nsteps:{}",nsteps);
 
-  // generate P1x_inv if not yet constructed
-  if(P1s_inv.size() != nspin)
-    generateP1(true);
+  if(!P1_inv) {
+    P1_inv = generateP1<MEM>(*mpi, -generateH1(*mpi, *wfn, timestep, vMF), denseP1, printP1eV);
+  }
 
   {
     memory::buffered_array<MEM,ComplexType,2> Xfield(nwalk, nCV);

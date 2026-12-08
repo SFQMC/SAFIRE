@@ -120,7 +120,8 @@ struct PropagatorParameters {
   bool hybrid{true};
   bool printP1eigval{false};
   bool free_projection{false};
-  bool denseP1{false};
+  // Unset: the propagator times dense and sparse 1-body propagators and keeps the faster
+  std::optional<bool> denseP1{};
   std::optional<bool> denseP2{};
   bool debug_verbosity{false};
   bool natural_shift{true};
