@@ -183,4 +183,38 @@ TEST_CASE("math::product sparse x dense", "[math_product]")
   check_ops<true,false,false,true>();
 }
 
+// a real matrix times a complex stack takes the real-arithmetic path, which must agree with the
+// product of the same matrix stored as complex. The stack is a strided view, like walker sets.
+template<char op, bool sparse, MEMORY_SPACE MEM>
+void check_real_times_complex() {
+  using T = std::complex<double>;
+  auto all = nda::range::all;
+  auto A = make_random<double>(4, 4);
+  auto B = make_random<T>(3, 4, 7);
+  nda::array<T,3> C_expected(3, 4, 5);
+  math::product<op>(nda::array<T,2>(A), B(all, all, nda::range(5)), C_expected);
+
+  auto As = with_sparse<sparse,MEM>(with_device<MEM>(A));
+  auto Bd = with_device<MEM>(B);
+  auto Cd = with_device<MEM>(nda::array<T,3>::zeros(3, 4, 5));
+  math::product<op>(As, Bd(all, all, nda::range(5)), Cd);
+  CHECK_THAT(nda::to_host(Cd), utils::Approx(C_expected));
+}
+
+template<char op>
+void check_real_times_complex_mem() {
+  check_real_times_complex<op,false,HOST_MEMORY>();
+  check_real_times_complex<op,true,HOST_MEMORY>();
+#if defined(ENABLE_DEVICE)
+  check_real_times_complex<op,false,DEVICE_MEMORY>();
+  check_real_times_complex<op,true,DEVICE_MEMORY>();
+#endif
+}
+
+TEST_CASE("math::product real x complex", "[math_product]")
+{
+  check_real_times_complex_mem<'N'>();
+  check_real_times_complex_mem<'H'>();
+}
+
 }
