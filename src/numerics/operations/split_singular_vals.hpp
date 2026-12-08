@@ -69,9 +69,8 @@ void splitDmatrix(A_t const& A, B_t&& B, C_t&& C, O_t&& logdet, T_t const& scl0)
 {
   sfqmc::utils::check(A.shape() == B.shape(), "Size mismatch");
   sfqmc::utils::check(A.shape() == C.shape(), "Size mismatch");
-  //sfqmc::utils::check(A.extent(0) == logdet.extent(0), "Size mismatch");
-  //sfqmc::utils::check(A.extent(0) == scl0.extent(0), "Size mismatch");
-  auto A2D = nda::reshape(A,std::array<long,2>{1,A.extent(0)});
+  memory::array_view<memory::get_memory_space<A_t>(), const nda::get_value_t<A_t>, 1> A1D(A);
+  auto A2D = nda::reshape(A1D, 1, A.extent(0));
   auto B2D = nda::reshape(B,std::array<long,2>{1,B.extent(0)});
   auto C2D = nda::reshape(C,std::array<long,2>{1,C.extent(0)});
 #if defined(ENABLE_DEVICE)

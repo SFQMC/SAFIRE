@@ -765,14 +765,14 @@ private:
     double t_sparse(0.0), t_gfull(0.0);
     {
       int nIJ(ET.get_n2IJ().extent(0));
-      t_sparse = utils::function_timer([&] {
+      t_sparse = utils::function_timer<MEM>([&] {
         for(int is=0, n0=0; is<nspin; is++, n0+=nel[0] ) {
           auto Gwaj = G3d(all,range(n0,n0+nel[is]),all);
           auto GIJ = getGIJ_for_energy(0,is,Gwaj);
         }
-      });
+      }, utils::autotune_executions);
 
-      t_gfull = utils::function_timer([&] {
+      t_gfull = utils::function_timer<MEM>([&] {
         // generate full G
         auto ET_n2IJ = ET.get_n2IJ_dev();
         memory::buffered_array<MEM,ComplexType,2> GIJ(nIJ, nwalk);
@@ -782,7 +782,7 @@ private:
           // B[n][:] = A[ I[n] ][:]
           nda::copy_select(false, 0, ET_n2IJ, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
         }
-      });
+      }, utils::autotune_executions);
     }
 
     app_log(2,"Runtime optimization of Model Hamiltonian Operations:");
