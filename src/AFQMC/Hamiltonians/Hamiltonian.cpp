@@ -43,7 +43,7 @@ Hamiltonian Hamiltonian::from_params(std::shared_ptr<utils::mpi_context_t<mpi3::
   std::string format; // only meaningful at root
 
   const HamiltonianType htype = peek_hamiltonian_type(params, *mpi);
-  utils::check(!params.mixed_precision || htype == HamiltonianType::real_dense_factorized,
+  utils::check(params.mixed_precision == MixedPrecision::fp64 || htype == HamiltonianType::real_dense_factorized,
                "Error: mixed_precision is only implemented for dense factorized hamiltonians.");
 
   h5::file file;

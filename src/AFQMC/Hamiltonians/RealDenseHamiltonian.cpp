@@ -31,6 +31,7 @@
 #include "utilities/check.hpp"
 #include "utilities/check_shape.hpp"
 #include "utilities/h5_utils.hpp"
+#include "utilities/Timer.hpp"
 #include "numerics/nda_functions.hpp"
 
 #include "nda/h5.hpp"
@@ -53,10 +54,24 @@ namespace afqmc
 namespace
 {
 
+// cuTENSOR properties of the contractions with Cholesky tensors stored in single precision
+nda::tensor::device::properties contraction_properties(MixedPrecision precision) {
+  using namespace nda::tensor::device;
+  compute_desc compute = compute_desc::F32;
+  if(precision == MixedPrecision::tf32) {
+    compute = compute_desc::TF32;
+  } else if(precision == MixedPrecision::tf32x3) {
+    compute = compute_desc::TF32X3;
+  }
+  return {.autotune = autotune_mode::INCREMENTAL, .incremental_count = utils::autotune_executions,
+          .jit = jit_mode::DEFAULT, .compute = compute};
+}
+
 template<MEMORY_SPACE MEM, typename CholeskyReal> HamiltonianOperations<MEM>
 build_operations(std::string const& fileName, int max_memory_MB, WALKER_TYPES type,
                  std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
-                 nda::array<PsiT_Matrix<MEM>,2> const& PsiT)
+                 nda::array<PsiT_Matrix<MEM>,2> const& PsiT,
+                 nda::tensor::device::properties const& tensor_props)
 {
   using CholeskyComplex = std::complex<CholeskyReal>;
   using nda::range;
@@ -203,7 +218,7 @@ build_operations(std::string const& fileName, int max_memory_MB, WALKER_TYPES ty
 
   return HamiltonianOperations<MEM>(Real3IndexFactorization<MEM,CholeskyReal>(mpi,type,NMO,nact_up,nact_dn,
        std::move(H1), std::move(haj), std::move(Likn), std::move(Lnak), std::move(v0), E0,
-       max_memory_MB));
+       max_memory_MB, tensor_props));
 }
 
 } // namespace
@@ -213,10 +228,11 @@ RealDenseHamiltonian::getHamiltonianOperations(WALKER_TYPES type,
                  std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
                  nda::array<PsiT_Matrix<MEM>,2> const& PsiT)
 {
-  if(mixed_precision) {
-    return build_operations<MEM,float>(fileName, max_memory_MB, type, mpi, PsiT);
+  if(mixed_precision == MixedPrecision::fp64) {
+    return build_operations<MEM,RealType>(fileName, max_memory_MB, type, mpi, PsiT, {});
   }
-  return build_operations<MEM,RealType>(fileName, max_memory_MB, type, mpi, PsiT);
+  return build_operations<MEM,float>(fileName, max_memory_MB, type, mpi, PsiT,
+                                     contraction_properties(mixed_precision));
 }
 
 // instantiate templates

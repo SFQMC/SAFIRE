@@ -432,8 +432,8 @@ A Hamiltonian block describes a Hamiltonian used in SAFIRE. It can either be def
      - *required*
      - Path of the HDF5 file containing the Hamiltonian.
    * - **mixed_precision**
-     - ``false``
-     - Store the Cholesky vectors in single precision, which halves memory and improves performance, especially on GPU. Only supported for the :ref:`dense-cholesky` format.
+     - ``fp64``
+     - Precision of the Cholesky vectors. ``fp64`` stores them in double precision. ``fp32``, ``tf32`` and ``3xtf32`` store them in single precision, which halves memory and improves performance, especially on GPU. On GPU, ``fp32`` contracts them in plain single precision, ``tf32`` on TF32 tensor cores (fastest, about three significant digits), and ``3xtf32`` on TF32 tensor cores in three passes, for about single precision accuracy. On CPU, all three behave like ``fp32``. Only supported for the :ref:`dense-cholesky` format.
 
 .. _walker_set_block:
 

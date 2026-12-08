@@ -55,8 +55,7 @@ protected:
 
   int max_memory_MB;
 
-  // store the Cholesky tensors in single precision
-  bool mixed_precision;
+  MixedPrecision mixed_precision;
 };
 
 } // namespace afqmc

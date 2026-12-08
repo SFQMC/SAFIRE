@@ -38,7 +38,8 @@ namespace afqmc
 
 // CholeskyReal is the real type Likn and Lnak are stored in. With float, the contractions
 // involving them run in single precision on copies of G and X, and the results are written back
-// into the double arrays of the interface. The one-body terms, E0 and vexx stay double.
+// into the double arrays of the interface. The one-body terms, E0 and vexx stay double. On the
+// device, these contractions run with tensor_props, which selects e.g. TF32 tensor cores.
 template<MEMORY_SPACE MEM, typename CholeskyReal = RealType>
 class Real3IndexFactorization
 {
@@ -59,8 +60,9 @@ public:
         nda::array<memory::const_shared_array<MEM,CholeskyComplex,5>,1>&& vnak_,
         memory::const_shared_array<HOST_MEMORY,RealType,3>&& v0_,
         RealType e0_,
-        long maxMem = 2000)
-      : mpi(ctxt), 
+        long maxMem = 2000,
+        nda::tensor::device::properties const& tensor_props_ = {})
+      : mpi(ctxt),
         walker_type(type),
         NMO(NMO_),
         nup(nup_),
@@ -72,7 +74,8 @@ public:
         Likn(std::move(vik)),
         Lnak(std::move(vnak_)),
         vexx(std::move(v0_)),
-        E0(e0_)
+        E0(e0_),
+        tensor_props(tensor_props_)
   {
     nCV = Likn.extent(3);
     int npol  = (walker_type == NONCOLLINEAR) ? 2 : 1;
@@ -186,7 +189,11 @@ public:
 
     if(addEJ) {
       RealType scl = (walker_type == CLOSED ? 4.0 : 1.0);
-      nda::tensor::contract(CholeskyReal(0.5*scl),Kl,"wn",Kl,"wn",1.0,E2(all,1),"w");
+      if constexpr(MEM==HOST_MEMORY) {
+        nda::tensor::contract(CholeskyReal(0.5*scl),Kl,"wn",Kl,"wn",1.0,E2(all,1),"w");
+      } else {
+        nda::tensor::device::contract(CholeskyReal(0.5*scl),Kl,"wn",Kl,"wn",1.0,E2(all,1),"w",E2(all,1),tensor_props);
+      }
     }
     math::copy_unless_aliased(E2, E(all,range(1,3)));
   }
@@ -354,7 +361,7 @@ public:
         for (int ip = 0; ip < nptot; ip++, ++isp) {
           auto Ln = Likn()(isp%(nstot*nptot),all,all,all);
           auto v_ = vr(is,all,range(ip*NMO,(ip+1)*NMO),all,all);
-          nda::tensor::contract(a, Ln, "ijn", Xr, "wnc", 1.0, v_, "wijc");
+          nda::tensor::device::contract(a, Ln, "ijn", Xr, "wnc", 1.0, v_, "wijc", v_, tensor_props);
         }
       }
       math::copy_unless_aliased(vs, v);
@@ -421,7 +428,7 @@ public:
             auto Ln = Lnak(is)()(0,ip,all,range(nel_is),all);
             auto G_ = G3d(all,range(is*nup,nup+is*ndown),range(ip*NMO,(ip+1)*NMO));
             // KE: Likely need to transpose Ln, check on GPU build first!
-            nda::tensor::contract(a, G_, "wak",  Ln, "nak", 1.0, vs, "wn");
+            nda::tensor::device::contract(a, G_, "wak",  Ln, "nak", 1.0, vs, "wn", vs, tensor_props);
           }
         }
       }
@@ -461,7 +468,7 @@ public:
           for (int ip = 0; ip < npol; ip++, ++isp) {
             auto Ln = Likn()(isp%(nstot*nptot),all,all,all);
             auto G_ = Gr(all,is,ip,all,ip,all,all);
-            nda::tensor::contract(a, Ln, "ijn", G_, "wijc", 1.0, vr, "wnc");
+            nda::tensor::device::contract(a, Ln, "ijn", G_, "wijc", 1.0, vr, "wnc", vr, tensor_props);
           }
         }
       }
@@ -514,6 +521,9 @@ private:
 
   // zero of energy
   RealType E0;
+
+  // cuTENSOR properties of the contractions with Likn and Lnak on the device
+  nda::tensor::device::properties tensor_props;
 
   // The one-body term uses G and goes into E(:,0), the two-body terms use Gs, the same G in the
   // precision of the Cholesky tensors, and go into E2 = (EXX, EJ) and Kl.
@@ -621,10 +631,10 @@ private:
           std::array<long,4> strides = {str[0],str[1],NMO,1};
           nda::idx_map<4, 0, nda::C_stride_order<4>, nda::layout_prop_e::none> idxm(shape,strides);
           auto G4d = memory::array_view<MEM,const CholeskyComplex,4>(idxm, Gs.data());
-          nda::tensor::contract(1.0,G4d,"wbpk",Lna,"pnak",0.0,Twbna,"wbna");
+          nda::tensor::device::contract(1.0,G4d,"wbpk",Lna,"pnak",0.0,Twbna,"wbna",Twbna,tensor_props);
 
           // E[w] = -0.5*scl* sum_abn Twanb * Twbna
-          nda::tensor::contract(CholeskyReal(-0.5*scl),Twbna,"wanb",Twbna,"wbna",1.0,E2(all,0),"w");
+          nda::tensor::device::contract(CholeskyReal(-0.5*scl),Twbna,"wanb",Twbna,"wbna",1.0,E2(all,0),"w",E2(all,0),tensor_props);
 
           if (addEJ) {
             // kernel!!!
@@ -738,7 +748,7 @@ private:
 
       auto Lna = Lnak(is)()(0,nda::ellipsis{});
       auto G4d = nda::reshape(Gs, nwalk, nel, npol, NMO);
-      nda::tensor::contract(1.0,G4d,"wipk",Lna,"pnak",0.0,Ts,"wina");
+      nda::tensor::device::contract(1.0,G4d,"wipk",Lna,"pnak",0.0,Ts,"wina",Ts,tensor_props);
       math::copy_unless_aliased(Ts, Twina);
 
       // E[w] = -0.5*scl* sum_abn Twanb * Twina
