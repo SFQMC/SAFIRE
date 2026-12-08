@@ -79,12 +79,12 @@ CorrelatedSamplingParameters identical_system(CSReferenceWeight reference, int r
       .reset_interval   = reset_interval};
 }
 
-nda::array<ComplexType, 1> energy_series(std::string const& results)
+nda::array<ComplexType, 1> energy_series(std::string const& results, std::string const& stage_group = "Stage0")
 {
   h5::file file(results, 'r');
   h5::group root(file);
   nda::array<ComplexType, 1> bins;
-  h5::read(root, "Measurements/Stage0/Energy/bins", bins);
+  h5::read(root, std::format("Measurements/{}/Energy/bins", stage_group), bins);
   return bins;
 }
 
@@ -139,8 +139,8 @@ TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampli
     if(mpi->comm.root()) {
       INFO(c.name);
       auto const e_ref = energy_series(reference.output_name + ".results.h5");
-      auto const e0    = energy_series(params.output_name + ".results.h5");
-      auto const e1    = energy_series(params.output_name + "_cs1.results.h5");
+      auto const e0    = energy_series(params.output_name + ".results.h5", "Stage0_cs0");
+      auto const e1    = energy_series(params.output_name + ".results.h5", "Stage0_cs1");
       double const tol = 1e-10 * std::abs(e_ref(0));
       CHECK(max_abs_diff(e0, e1) < tol);
       CHECK(max_abs_diff(e0, e_ref) < tol);

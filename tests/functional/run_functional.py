@@ -60,7 +60,6 @@ import scipy.stats
 
 from safiretools import SpinSymm, Results
 from safiretools.results.results import RebinningWarning
-from safiretools.results.stats import optimal_rebinsize, rebinning_analysis, standard_error
 
 from functional_cases import (
     HamiltonianClass,
@@ -91,10 +90,9 @@ UNCOMPARED_OBSERVABLES = {"Phase", "ProjectionTime", "EffectiveNumWalkers", "Tot
 IGNORED_OBSERVABLES = {"GrowthEnergy"}
 
 # AFQMC's own output, named after the stem of the input file write_input writes. One run writes
-# one file, with the observables of each execute block below a Stage<N> group of its own.
+# one file, with the observables of each execute block below a Stage<N> group of its own, and
+# those of system m of a correlated sampling stage below Stage<N>_cs<m> instead.
 AFQMC_RESULTS = "afqmc.results.h5"
-# a correlated sampling run writes the results of its further system next to it
-AFQMC_RESULTS_CS1 = "afqmc_cs1.results.h5"
 
 
 @dataclass
@@ -362,22 +360,6 @@ def _read_measurements(f: h5.File) -> dict:
     return recorded
 
 
-def _correlated_observables(out_dir: Path, snapshot: bool) -> dict:
-    """A correlated sampling run: the observables of system 1, under `cs1/`, and the energy difference
-    E_1 - E_0 of the last stage, as `cs1/EnergyDifference`, its error taken from the paired series so that
-    the correlation between the systems enters it."""
-    averaged = {f"cs1/{name}": value
-                for name, value in _average_observables(out_dir / AFQMC_RESULTS_CS1, snapshot).items()}
-    try:
-        diff = (Results(out_dir / AFQMC_RESULTS_CS1).timeseries("Energy")
-                - Results(out_dir / AFQMC_RESULTS).timeseries("Energy"))
-        bins, _ = rebinning_analysis(diff, rebinsize=optimal_rebinsize(diff))
-        averaged["cs1/EnergyDifference"] = (bins.mean(axis=0), standard_error(bins))
-    except Exception as e:  # noqa: BLE001
-        print(f"  [warn] could not form the energy difference in {out_dir}: {e}")
-    return averaged
-
-
 def record_results(out_dir: Path, return_code: int, ranks: int, run_time: float,
                    snapshot: bool):
     """Extract a results summary and write results.h5: the run metadata, the error/warning
@@ -398,8 +380,6 @@ def record_results(out_dir: Path, return_code: int, ranks: int, run_time: float,
         finite = is_finite(out_text)
         if return_code == 0:
             averaged = _average_observables(out_dir / AFQMC_RESULTS, snapshot)
-            if (out_dir / AFQMC_RESULTS_CS1).exists():
-                averaged.update(_correlated_observables(out_dir, snapshot))
             _write_measurements(f, averaged)
             finite = finite and all(np.all(np.isfinite(v))
                                     for pair in averaged.values() for v in pair)

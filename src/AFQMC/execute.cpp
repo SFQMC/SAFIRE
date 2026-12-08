@@ -98,15 +98,6 @@ void execute_simulation(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commun
   // previous run has to go before the first stage writes
   if(mpi->comm.root()) {
     std::filesystem::remove(std::format("{}.results.h5", params.output_name));
-    // a correlated sampling stage writes the results of its further systems to files of their own, to which the
-    // same applies
-    for(auto const& stage : params.execute) {
-      if(stage.correlated_sampling) {
-        for(std::size_t m = 1; m <= stage.correlated_sampling->systems.size(); ++m) {
-          std::filesystem::remove(std::format("{}_cs{}.results.h5", params.output_name, m));
-        }
-      }
-    }
   }
   mpi->comm.barrier();
 
@@ -192,7 +183,10 @@ void execute_simulation(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commun
         resolved(stage.timestep, "timestep"))};
 
 
-    Estimators<MEM> estimators{mpi, stage_index, stage, walker_set, wavefunction, propagator, wavefunction_for};
+    // a correlated sampling stage writes system m to Stage<N>_cs<m>, and this is its system 0
+    std::string const stage_group = stage.correlated_sampling ? std::format("Stage{}_cs0", stage_index)
+                                                              : std::format("Stage{}", stage_index);
+    Estimators<MEM> estimators{mpi, stage_group, stage, walker_set, wavefunction, propagator, wavefunction_for};
 
     // free any shared windows that were abandoned during initialization
     mpi->shared_windows.collective_free_unused();

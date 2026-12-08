@@ -29,7 +29,8 @@ namespace sfqmc::afqmc {
 /// Correlated sampling version of run_afqmc (S. Chen, Y. Yang, M. A. Morales and S. Zhang, Phys. Rev. Research 5,
 /// 043169 (2023)): the stage's own system (system 0: walker_set, wavefunction, propagator, estimators, set up by
 /// execute_simulation) is projected together with the further systems of stage.correlated_sampling, each with its own
-/// hamiltonian and wavefunction, and system m writes `<output_name>_cs<m>.results.h5`.
+/// hamiltonian and wavefunction. All systems write to `<output_name>.results.h5`, system m to the stage group
+/// `Stage<stage_index>_cs<m>`; execute_simulation has named the estimators of system 0 accordingly.
 ///
 /// System m >= 1 starts as after a reset (reset_correlated_systems) and propagates with a copy of field_rng, so that
 /// all systems draw identical auxiliary-field random numbers (the same number per walker and step). Step by step,

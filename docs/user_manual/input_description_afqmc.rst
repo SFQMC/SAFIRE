@@ -260,11 +260,11 @@ Optional block inside an ``execute`` stage of the ground state driver, for CPU r
 system (system 0: its ``hamiltonian`` and ``wavefunction``) together with further systems, with identical
 auxiliary-field random numbers and one shared branching and population control decision, so that energy differences
 between the systems have a much smaller statistical error than independent runs (S. Chen, Y. Yang, M. A. Morales and
-S. Zhang, Phys. Rev. Research 5, 043169 (2023), dynamic realization with resets). The results of system m >= 1 are
-written to ``<output_name>_cs<m>.results.h5``. The stage measures the energy only; the log shows E_m - E_0 of every
-system and the correlation metric Q (Eq. 9 of the paper, evaluated on the walker weights normalized per system,
-0 for identical weights). Every rank propagates every system, so a stage with M systems costs about M times a single
-run.
+S. Zhang, Phys. Rev. Research 5, 043169 (2023), dynamic realization with resets). All systems write to the same
+results file, system m to the group ``Stage<N>_cs<m>`` in place of the stage's ``Stage<N>``, so that ``Results`` has
+to be given the stage to read. The stage measures the energy only; the log shows E_m - E_0 of every system and the correlation metric Q (Eq. 9 of the paper,
+evaluated on the walker weights normalized per system, 0 for identical weights). Every rank propagates every system,
+so a stage with M systems costs about M times a single run.
 
 .. code-block:: json
 

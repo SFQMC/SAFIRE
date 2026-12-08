@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "AFQMC/parameters.hpp"
@@ -46,17 +47,19 @@ template<MEMORY_SPACE MEM>
 using WavefunctionLookup = std::function<Wavefunction<MEM>&(std::string const& wavefunction_name,
                                                             std::string const& hamiltonian_name)>;
 
+/// The estimators of one stage, which write their observables below `Measurements/<stage_group>` of the results file:
+/// `Stage<N>` for the N-th execute block, `Stage<N>_cs<m>` for system m of a correlated sampling stage.
 template<MEMORY_SPACE MEM>
 class Estimators {
 public:
   Estimators(std::shared_ptr<utils::mpi_context_t<boost::mpi3::communicator>> mpi,
-             int stage,
+             std::string stage_group,
              ExecuteParameters const& exec,
              WalkerSet<MEM>& wset,
              Wavefunction<MEM>& wfn0,
              Propagator<MEM>& prop,
              WavefunctionLookup<MEM> const& wavefunction_for)
-      : measurements_{std::format("Stage{}", stage), exec.binsize} {
+      : measurements_{std::move(stage_group), exec.binsize} {
     app_log(1, section("Initializing Estimators"));
 
     auto estimator_wavefunction = [&](auto const& params) -> Wavefunction<MEM>& {

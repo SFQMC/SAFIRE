@@ -59,7 +59,7 @@ namespace {
 /// The projection of all systems; wsets[m], propagators[m], estimators[m] and wavefunctions[m] belong to system m.
 template<MEMORY_SPACE MEM>
 void propagate_correlated(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
-                          std::vector<std::string> const& output_names,
+                          std::string const& output_name,
                           ExecuteParameters const& exec,
                           std::vector<RealType> Eshift,
                           std::vector<WalkerSet<MEM>*> const& wsets,
@@ -174,11 +174,11 @@ void propagate_correlated(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
   }
 
   if(mpi.comm.root()) {
-    for(int m = 0; m < M; ++m) {
-      std::string results_filename = std::format("{}.results.h5", output_names[m]);
-      estimators[m]->write(results_filename);
-      app_log(1, "Results of system {} written to '{}'.", m, results_filename);
+    std::string results_filename = std::format("{}.results.h5", output_name);
+    for(auto* est : estimators) {
+      est->write(results_filename);
     }
+    app_log(1, "Results of systems 0..{} written to '{}'.", M - 1, results_filename);
   }
 
   for(int m = 0; m < M; ++m) {
@@ -218,7 +218,6 @@ void run_afqmc_correlated(std::shared_ptr<utils::mpi_context_t<boost::mpi3::comm
   std::vector<Propagator<MEM>*> propagators{&propagator};
   std::vector<Estimators<MEM>*> estimator_sets{&estimators};
   std::vector<Wavefunction<MEM>*> wavefunctions{&wavefunction};
-  std::vector<std::string> output_names{params.output_name};
   int max_ncv = wavefunction.number_of_cholesky_vectors();
 
   for(int m = 1; m < M; ++m) {
@@ -239,20 +238,20 @@ void run_afqmc_correlated(std::shared_ptr<utils::mpi_context_t<boost::mpi3::comm
         find_block(params.propagators, propagator_name, "propagator"), mpi, wfn_m, field_rng_m,
         resolved(stage.timestep, "timestep")));
 
-    // the estimators take what they need from the stage parameters on construction
+    // the estimators take what they need from the stage parameters on construction; system m writes to the stage
+    // group Stage<N>_cs<m>
     ExecuteParameters stage_m = stage;
     if(stage_m.estimators.energy) {
       stage_m.estimators.energy->wavefunction = wfn_name;
       stage_m.estimators.energy->hamiltonian  = ham_name;
     }
-    Estimators<MEM>& est_m = cs_estimators.emplace_back(mpi, stage_index, stage_m, wset_m, wfn_m, prop_m,
-                                                        wavefunction_for);
+    Estimators<MEM>& est_m = cs_estimators.emplace_back(mpi, std::format("Stage{}_cs{}", stage_index, m), stage_m,
+                                                        wset_m, wfn_m, prop_m, wavefunction_for);
 
     wsets.push_back(&wset_m);
     propagators.push_back(&prop_m);
     estimator_sets.push_back(&est_m);
     wavefunctions.push_back(&wfn_m);
-    output_names.push_back(std::format("{}_cs{}", params.output_name, m));
   }
 
   // every system m >= 1 starts as after a reset: system 0's walkers, reweighted to its own trial wavefunction, with
@@ -269,7 +268,8 @@ void run_afqmc_correlated(std::shared_ptr<utils::mpi_context_t<boost::mpi3::comm
   }
   mpi->shared_windows.collective_free_unused();
 
-  propagate_correlated<MEM>(*mpi, output_names, stage, Eshifts, wsets, propagators, estimator_sets, wavefunctions);
+  propagate_correlated<MEM>(*mpi, params.output_name, stage, Eshifts, wsets, propagators, estimator_sets,
+                            wavefunctions);
 }
 
 // host memory only: execute_simulation runs correlated sampling stages for CPU runs

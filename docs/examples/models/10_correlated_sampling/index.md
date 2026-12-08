@@ -177,8 +177,8 @@ write_jobfile(
 ```
 
 The log shows the energy of system 0, the difference $E_1 - E_0$, and the correlation metric $Q$ of Ref. [1] (Eq. 9),
-which is zero while the two systems carry identical walker weights and grows as they drift apart. The results of system 0
-are in `afqmc_cs.results.h5`, those of system 1 in `afqmc_cs_cs1.results.h5`.
+which is zero while the two systems carry identical walker weights and grows as they drift apart. Both systems write to
+`afqmc_cs.results.h5`: system 0 to the stage `Stage0_cs0`, system 1 to `Stage0_cs1`.
 
 ## Analysis
 
@@ -189,11 +189,9 @@ equal imaginary time since the reset.
 ```{code-cell} ipython3
 from safiretools import Results
 
-def energies(filename):
-    return Results(filename).timeseries("Energy").real
-
-E_lo = energies("afqmc_cs.results.h5")
-E_hi = energies("afqmc_cs_cs1.results.h5")
+results = Results("afqmc_cs.results.h5", stage="") # stage="" reads all stages at once with prefix
+E_lo = results.timeseries("Stage0_cs0/Energy").real
+E_hi = results.timeseries("Stage0_cs1/Energy").real
 D_steps = (E_hi - E_lo) / (2 * dU)
 
 windows = D_steps[: n_windows * reset_interval].reshape(n_windows, reset_interval)[1:]

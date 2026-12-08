@@ -11,7 +11,8 @@
 """The observables of a finished AFQMC run, as written to its results.h5.
 
 One `execute` block of the input writes its observables below a `Stage<N>` group of its
-own, each of them as a `bins` dataset whose leading axis is the bin index. A bin is
+own, each of them as a `bins` dataset whose leading axis is the bin index; a correlated
+sampling stage writes each of its systems m to `Stage<N>_cs<m>` instead. A bin is
 already divided by the walker weight denominator when it is measured, so averaging over
 bins is an unweighted mean.
 """
@@ -33,8 +34,15 @@ from safiretools.results.stats import (
     stationarity_pvalue,
 )
 
-# one `execute` block of the input writes its observables below one of these groups
-STAGE_GROUP = re.compile(r"^Stage(\d+)$")
+# one `execute` block of the input writes its observables below Stage<N>, and system m of a
+# correlated sampling stage below Stage<N>_cs<m>
+STAGE_GROUP = re.compile(r"^Stage(\d+)(?:_cs(\d+))?$")
+
+
+def _stage_order(name: str) -> tuple[int, int]:
+    """(N, m) of `Stage<N>_cs<m>`, (N, -1) of a plain `Stage<N>`."""
+    index, system = STAGE_GROUP.match(name).groups()
+    return int(index), -1 if system is None else int(system)
 
 
 class RebinningWarning(UserWarning):
@@ -74,8 +82,10 @@ class Results:
     """The observables of one stage of a results.h5.
 
     One `execute` block of the input writes its observables below a ``Stage<N>`` group of
-    its own, and a `Results` reads one such stage. The file is opened for each read rather
-    than held open, so a run still writing to it is picked up on the next call.
+    its own, and a `Results` reads one such stage. A correlated sampling stage writes each
+    of its systems m to ``Stage<N>_cs<m>`` instead, read by passing that group name. The file is
+    opened for each read rather than held open, so a run still writing to it is picked up on
+    the next call.
 
     Parameters
     ----------
@@ -83,16 +93,19 @@ class Results:
         Path to the results.h5 an AFQMC run wrote.
     stage : int or str, optional
         Stage to read, either by index or by group name, so ``0`` and ``"Stage0"`` both
-        select the first one. Defaults to the last stage in the file. Pass ``""`` to read
-        every stage at once, which puts the stage name on the front of each observable
-        path — ``"Stage0/Energy"`` rather than ``"Energy"``.
+        select the first one, and ``"Stage0_cs1"`` system 1 of a correlated sampling
+        stage 0. Defaults to the last stage in the file, which a correlated sampling stage
+        cannot be: its systems have to be named. Pass ``""`` to read every stage at once,
+        which puts the stage name on the front of each observable path — ``"Stage0/Energy"``
+        rather than ``"Energy"``.
 
     Raises
     ------
     ValueError
         If the file was written in another format version, if it has no ``Measurements``
-        group, if there is no ``Stage<N>`` group below it, or if the file has no stage by
-        the requested name.
+        group, if there is no ``Stage<N>`` group below it, if the file has no stage by the
+        requested name, or if no stage is requested and the last one is a correlated
+        sampling stage.
 
     Examples
     --------
@@ -123,14 +136,19 @@ class Results:
                 raise ValueError(f"'{filename}' has no Measurements group")
 
             stages = sorted(
-                (name for name in measurements if STAGE_GROUP.match(name)),
-                key=lambda name: int(STAGE_GROUP.match(name).group(1)),
+                (name for name in measurements if STAGE_GROUP.match(name)), key=_stage_order
             )
             if not stages:
                 raise ValueError(f"'{filename}' has no Stage<N> group below Measurements")
 
             if stage is None:
-                stage = stages[-1]
+                stage = f"Stage{_stage_order(stages[-1])[0]}"
+                if stage not in stages:
+                    raise ValueError(
+                        f"'{filename}' has no {stage} to read by default, so `stage` is required "
+                        f"(possibly because it is a correlated sampling run containing results of "
+                        f"multiple systems); its stages are {', '.join(stages)}"
+                    )
             elif not isinstance(stage, str):
                 stage = f"Stage{stage}"
             # "" is every stage, so there is nothing to look up

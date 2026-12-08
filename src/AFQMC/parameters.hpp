@@ -291,8 +291,8 @@ SAFIRE_DEFINE_PARAMETERS(CorrelatedSystemParameters, hamiltonian, wavefunction);
 /// system and the systems listed here are propagated side by side with identical auxiliary
 /// field random numbers, and one population control decision, taken on a reference weight,
 /// is applied to all of them, each walker keeping its weight ratio to the reference weight
-/// (Chen et al., PRR 5, 043169 (2023), Eq. 7). The results of system m >= 1 go to
-/// <output_name>_cs<m>.results.h5.
+/// (Chen et al., PRR 5, 043169 (2023), Eq. 7). The results of system m, the stage's own being
+/// system 0, go to the stage group Stage<N>_cs<m> of the results file.
 struct CorrelatedSamplingParameters {
   std::vector<CorrelatedSystemParameters> systems{};
   CSReferenceWeight reference_weight{CSReferenceWeight::mean};
