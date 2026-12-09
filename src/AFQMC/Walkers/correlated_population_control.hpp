@@ -28,15 +28,15 @@ namespace detail {
 /// Weights of every system: complex weights cw[m](n), their moduli aw(m, n) = |w_{n,m}|, the average weight a_m of
 /// every system over the global population (norm[m]) and the global number of walkers.
 template<MEMORY_SPACE MEM>
-inline void correlated_weight_moduli(utils::mpi_context_t<>& mpi, std::vector<WalkerSet<MEM>*> const& wsets,
+inline void correlated_weight_moduli(utils::mpi_context_t<>& mpi, std::vector<WalkerSet<MEM>> const& wsets,
                                      std::vector<nda::vector<ComplexType>>& cw, nda::array<RealType, 2>& aw,
                                      std::vector<RealType>& norm, int& ntot) {
   int const M  = int(wsets.size());
-  int const nw = wsets[0]->size();
+  int const nw = wsets[0].size();
   for(int m = 1; m < M; ++m) {
-    utils::check(wsets[m]->size() == nw,
+    utils::check(wsets[m].size() == nw,
                  "correlated_population_control: system {} holds {} walkers on rank {}, system 0 holds {}.", m,
-                 wsets[m]->size(), mpi.comm.rank(), nw);
+                 wsets[m].size(), mpi.comm.rank(), nw);
   }
   ntot = nw;
   mpi.comm.all_reduce_in_place_n(&ntot, 1, std::plus<>{});
@@ -44,7 +44,7 @@ inline void correlated_weight_moduli(utils::mpi_context_t<>& mpi, std::vector<Wa
   aw = nda::array<RealType, 2>(M, nw);
   norm.assign(M, 0.0);
   for(int m = 0; m < M; ++m) {
-    wsets[m]->getProperty(WEIGHT, cw[m]);
+    wsets[m].getProperty(WEIGHT, cw[m]);
     for(int i = 0; i < nw; ++i) {
       aw(m, i) = std::abs(cw[m](i));
       norm[m] += aw(m, i);
@@ -93,11 +93,11 @@ inline void correlated_weight_moduli(utils::mpi_context_t<>& mpi, std::vector<Wa
  */
 template<MEMORY_SPACE MEM>
 inline RealType correlated_population_control(utils::mpi_context_t<>& mpi, utils::HostRandomGenerator& rng,
-                                              std::vector<WalkerSet<MEM>*> const& wsets,
+                                              std::vector<WalkerSet<MEM>>& wsets,
                                               CorrelatedSamplingParameters const& params) {
   using nda::range;
   int const M  = int(wsets.size());
-  int const nw = wsets[0]->size();
+  int const nw = wsets[0].size();
   std::vector<nda::vector<ComplexType>> cw;
   nda::array<RealType, 2> aw;
   std::vector<RealType> norm;
@@ -194,14 +194,14 @@ inline RealType correlated_population_control(utils::mpi_context_t<>& mpi, utils
     for(int i = 0; i < nw; ++i) {
       buf(i) = ref(i) > 0.0 ? cw[m](i) / (ref(i) * s) : ComplexType(0.0);
     }
-    wsets[m]->setProperty(WEIGHT, buf);
-    swap_walkers_async(mpi, *wsets[m], offspring, counts);
+    wsets[m].setProperty(WEIGHT, buf);
+    swap_walkers_async(mpi, wsets[m], offspring, counts);
 
     // the last completed step's history entry holds the same weight
-    if(int nhist = wsets[m]->HistoryBufferLength(); nhist > 0) {
-      wsets[m]->getProperty(WEIGHT, buf);
-      int his_pos  = (wsets[m]->getHistoryPos() + nhist - 1) % nhist;
-      auto history = wsets[m]->getWeightHistory();
+    if(int nhist = wsets[m].HistoryBufferLength(); nhist > 0) {
+      wsets[m].getProperty(WEIGHT, buf);
+      int his_pos  = (wsets[m].getHistoryPos() + nhist - 1) % nhist;
+      auto history = wsets[m].getWeightHistory();
       history(range(nw), his_pos) = buf;
     }
   }

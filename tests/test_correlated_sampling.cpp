@@ -16,7 +16,7 @@
 #include "catch2/catch_test_macros.hpp"
 
 #include "config.h"
-#include "AFQMC/Drivers/run_afqmc_correlated.hpp"
+#include "AFQMC/Drivers/run_afqmc.hpp"
 #include "AFQMC/execute.hpp"
 #include "AFQMC/Hamiltonians/Hamiltonian.hpp"
 #include "AFQMC/parameter_defaults.hpp"
@@ -257,8 +257,11 @@ TEST_CASE("correlated sampling: population control keeps the weight ratios", "[c
 
   for(CSReferenceWeight reference: {CSReferenceWeight::first, CSReferenceWeight::mean, CSReferenceWeight::max}) {
     INFO(nlohmann::json(reference).get<std::string>());
-    auto wset0 = WalkerSet<HOST_MEMORY>(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
-    auto wset1 = WalkerSet<HOST_MEMORY>(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
+    std::vector<WalkerSet<HOST_MEMORY>> wsets;
+    wsets.emplace_back(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
+    wsets.emplace_back(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
+    auto& wset0  = wsets[0];
+    auto& wset1  = wsets[1];
     auto const w = ratio_weights(rank, nranks, nwalk);
     wset0.setProperty(WEIGHT, w.w0);
     wset1.setProperty(WEIGHT, w.w1);
@@ -291,7 +294,6 @@ TEST_CASE("correlated sampling: population control keeps the weight ratios", "[c
     q_expected /= w.nglobal;
 
     CorrelatedSamplingParameters params{.reference_weight = reference, .safe_threshold = 1e-3};
-    std::vector<WalkerSet<HOST_MEMORY>*> wsets{&wset0, &wset1};
     RealType const q = correlated_population_control(*mpi, *rng, wsets, params);
     CHECK(std::abs(q - q_expected) < 1e-12 * q_expected);
     REQUIRE(wset0.size() == nwalk);
@@ -331,12 +333,12 @@ TEST_CASE("correlated sampling: population control keeps the weight ratios", "[c
 
   // identical weights in both systems: Q = 0
   {
-    auto wset0   = WalkerSet<HOST_MEMORY>(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
-    auto wset1   = WalkerSet<HOST_MEMORY>(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
+    std::vector<WalkerSet<HOST_MEMORY>> wsets;
+    wsets.emplace_back(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
+    wsets.emplace_back(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
     auto const w = ratio_weights(rank, nranks, nwalk);
-    wset0.setProperty(WEIGHT, w.w0);
-    wset1.setProperty(WEIGHT, w.w0);
-    std::vector<WalkerSet<HOST_MEMORY>*> wsets{&wset0, &wset1};
+    wsets[0].setProperty(WEIGHT, w.w0);
+    wsets[1].setProperty(WEIGHT, w.w0);
     CorrelatedSamplingParameters params{.reference_weight = CSReferenceWeight::mean};
     CHECK(correlated_population_control(*mpi, *rng, wsets, params) == 0.0);
   }
@@ -393,13 +395,13 @@ TEST_CASE("correlated sampling: reset reweights to each system's trial", "[corre
 
   auto wset1 = wset0; // as the driver's setup: a copy of system 0's walkers, optimized for its own trial
   wfn1.runtime_optimization(wset1);
-  std::vector<WalkerSet<HOST_MEMORY>*> wsets{&wset0, &wset1};
+  std::vector<WalkerSet<HOST_MEMORY>> wsets{wset0, wset1};
   std::vector<Wavefunction<HOST_MEMORY>*> wfns{&wfn0, &wfn1};
   reset_correlated_systems(wsets, wfns);
 
   nda::vector<ComplexType> w1(nwalk), eloc(nwalk);
-  wset1.getProperty(WEIGHT, w1);
-  wset1.getProperty(PSEUDO_ELOC_, eloc);
+  wsets[1].getProperty(WEIGHT, w1);
+  wsets[1].getProperty(PSEUDO_ELOC_, eloc);
   double spread = 0.0;
   for(int i = 0; i < nwalk; ++i) {
     double const ratio = std::exp((lo1(i) - lo0(i)).real());

@@ -11,15 +11,17 @@
  *
  */
 
+#include <algorithm>
 #include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "AFQMC/config.h"
 #include "AFQMC/Drivers/run_afqmc.hpp"
-#include "AFQMC/Drivers/run_afqmc_correlated.hpp"
 #include "AFQMC/Drivers/run_ftafqmc.hpp"
 #include "AFQMC/Drivers/average_energy.hpp"
 #include "AFQMC/Estimators/Estimators.hpp"
@@ -89,6 +91,74 @@ Wavefunction<MEM>& construct_wavefunction(std::shared_ptr<utils::mpi_context_t<b
   return entry->second;
 }
 
+/// Appends systems 1..M-1 of a correlated sampling stage to the stage's systems, which hold its own system 0
+/// (S. Chen, Y. Yang, M. A. Morales and S. Zhang, Phys. Rev. Research 5, 043169 (2023)). System m gets a copy of
+/// system 0's walker set, a propagator drawing from a copy of field_rng (identical auxiliary-field random numbers
+/// in every system), and estimators writing to Stage<stage_index>_cs<m>. It starts as after a reset
+/// (reset_correlated_systems), with its own initial Eshift. `propagators` must have room for all systems, because
+/// the estimators keep references to their propagators. Host memory only: the device field generator cannot be
+/// copied.
+template<MEMORY_SPACE MEM>
+void add_correlated_systems(std::shared_ptr<utils::mpi_context_t<boost::mpi3::communicator>> mpi,
+                            AFQMCParameters const& params,
+                            ExecuteParameters const& stage,
+                            int stage_index,
+                            WavefunctionLookup<MEM> const& wavefunction_for,
+                            utils::RandomGenerator_t<MEM> const& field_rng,
+                            std::vector<RealType>& Eshifts,
+                            std::vector<WalkerSet<MEM>>& wsets,
+                            std::vector<Propagator<MEM>>& propagators,
+                            std::vector<Estimators<MEM>>& estimators,
+                            std::vector<Wavefunction<MEM>*>& wavefunctions) {
+  if constexpr(MEM != HOST_MEMORY) {
+    utils::check(false, "\"correlated_sampling\" is only implemented for host (CPU) runs.");
+  } else {
+    auto const& systems                = stage.correlated_sampling->systems;
+    int const M                        = int(systems.size()) + 1;
+    std::string const& propagator_name = block_name(stage.propagator, "propagator");
+    int max_ncv                        = wavefunctions[0]->number_of_cholesky_vectors();
+
+    for(int m = 1; m < M; ++m) {
+      std::string const& ham_name = block_name(systems[m - 1].hamiltonian, "hamiltonian");
+      std::string const& wfn_name = block_name(systems[m - 1].wavefunction, "wavefunction");
+      app_log(1, section(std::format("Correlated system {}: hamiltonian \"{}\", wavefunction \"{}\"", m, ham_name,
+                                     wfn_name)));
+      Wavefunction<MEM>& wfn_m = wavefunction_for(wfn_name, ham_name);
+      max_ncv                  = std::max(max_ncv, wfn_m.number_of_cholesky_vectors());
+
+      WalkerSet<MEM>& wset_m = wsets.emplace_back(wsets[0]);
+      wfn_m.runtime_optimization(wset_m);
+
+      // a copy of the field generator in the same state: identical auxiliary-field random numbers in every system
+      Propagator<MEM>& prop_m = propagators.emplace_back(AFQMCBasePropagator<MEM>(
+          find_block(params.propagators, propagator_name, "propagator"), mpi, wfn_m,
+          std::make_shared<utils::RandomGenerator_t<MEM>>(field_rng), resolved(stage.timestep, "timestep")));
+
+      // the estimators take what they need from the stage parameters on construction
+      ExecuteParameters stage_m = stage;
+      if(stage_m.estimators.energy) {
+        stage_m.estimators.energy->wavefunction = wfn_name;
+        stage_m.estimators.energy->hamiltonian  = ham_name;
+      }
+      estimators.emplace_back(mpi, std::format("Stage{}_cs{}", stage_index, m), stage_m, wset_m, wfn_m, prop_m,
+                              wavefunction_for);
+      wavefunctions.push_back(&wfn_m);
+    }
+
+    // every system m >= 1 starts as after a reset: system 0's walkers, reweighted to its own trial wavefunction,
+    // with its own local energies
+    reset_correlated_systems(wsets, wavefunctions);
+    for(int m = 1; m < M; ++m) {
+      Eshifts.push_back(stage.initial_Eshift ? *stage.initial_Eshift : averageEnergy<MEM>(*mpi, wsets[m]));
+    }
+
+    // every propagator draws the same number of random numbers per walker and step
+    for(auto& prop : propagators) {
+      prop.set_rng_block_size(max_ncv);
+    }
+  }
+}
+
 } // namespace
 
 template<MEMORY_SPACE MEM>
@@ -135,19 +205,28 @@ void execute_simulation(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commun
 
     Wavefunction<MEM>& wavefunction = wavefunction_for(wavefunction_name, hamiltonian_name);
 
+    // one walker set, propagator and estimator set per system: system 0 is the stage's own, and correlated sampling
+    // adds one per entry of its "systems"
+    std::vector<WalkerSet<MEM>> wsets;
+    std::vector<Propagator<MEM>> propagators;
+    std::vector<Estimators<MEM>> estimators;
+    std::vector<Wavefunction<MEM>*> trial_wavefunctions{&wavefunction};
+    // the estimators keep references to their propagators, so this vector must not reallocate
+    propagators.reserve(1 + (stage.correlated_sampling ? stage.correlated_sampling->systems.size() : 0));
+
     // a walker set carried over from an earlier stage continues where it left off, so only a new
-    // one is initialized from its source
-    auto walker_set_entry = walker_sets.find(walker_set_name);
-    if(walker_set_entry == walker_sets.end()) {
+    // one is initialized from its source; it goes back to walker_sets after the stage
+    if(auto entry = walker_sets.find(walker_set_name); entry != walker_sets.end()) {
+      wsets.push_back(std::move(entry->second));
+    } else {
       WalkerSetInitialGuess const guess = std::visit(
           [&](WavefunctionSource const& source) {
             return wavefunction_for(block_name(source.wavefunction, "wavefunction"), hamiltonian_name).initial_guess();
           },
           resolved(walker_set_params.from, "from"));
-      walker_set_entry =
-          walker_sets.try_emplace(walker_set_name, mpi, walker_rng, walker_set_params, guess, nwalkers).first;
+      wsets.emplace_back(mpi, walker_rng, walker_set_params, guess, nwalkers);
     }
-    WalkerSet<MEM>& walker_set = walker_set_entry->second;
+    WalkerSet<MEM>& walker_set = wsets[0];
     utils::check(walker_set.get_global_target_population() == num_walkers,
                  "The walker set \"{}\" carries {} walkers over from an earlier stage, but this stage asks for "
                  "\"num_walkers\": {}.",
@@ -178,32 +257,32 @@ void execute_simulation(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commun
 
     // the propagator builds its 1-body propagator for stage.timestep on construction, so it
     // is built after the wavefunction has seen the walker set
-    Propagator<MEM> propagator{AFQMCBasePropagator<MEM>(
+    Propagator<MEM>& propagator = propagators.emplace_back(AFQMCBasePropagator<MEM>(
         find_block(params.propagators, propagator_name, "propagator"), mpi, wavefunction, field_rng,
-        resolved(stage.timestep, "timestep"))};
-
+        resolved(stage.timestep, "timestep")));
 
     // a correlated sampling stage writes system m to Stage<N>_cs<m>, and this is its system 0
     std::string const stage_group = stage.correlated_sampling ? std::format("Stage{}_cs0", stage_index)
                                                               : std::format("Stage{}", stage_index);
-    Estimators<MEM> estimators{mpi, stage_group, stage, walker_set, wavefunction, propagator, wavefunction_for};
+    estimators.emplace_back(mpi, stage_group, stage, walker_set, wavefunction, propagator, wavefunction_for);
+
+    std::vector<RealType> Eshifts{Eshift};
+    if(stage.correlated_sampling) {
+      add_correlated_systems<MEM>(mpi, params, stage, stage_index, wavefunction_for, *field_rng, Eshifts, wsets,
+                                  propagators, estimators, trial_wavefunctions);
+    }
 
     // free any shared windows that were abandoned during initialization
     mpi->shared_windows.collective_free_unused();
 
     if(finiteT) {
-      run_ftafqmc<MEM>(*mpi, params.output_name, stage, Eshift, walker_set, wavefunction, propagator, estimators);
-    } else if(stage.correlated_sampling) {
-      // correlated sampling is implemented for host memory only (the device field generator cannot be copied)
-      if constexpr(MEM == HOST_MEMORY) {
-        run_afqmc_correlated<MEM>(mpi, params, stage, stage_index, Eshift, walker_set, wavefunction, propagator,
-                                  estimators, wavefunction_for, field_rng);
-      } else {
-        utils::check(false, "\"correlated_sampling\" is only implemented for host (CPU) runs.");
-      }
+      run_ftafqmc<MEM>(*mpi, params.output_name, stage, Eshift, wsets[0], wavefunction, propagators[0],
+                       estimators[0]);
     } else {
-      run_afqmc<MEM>(*mpi, params.output_name, stage, Eshift, walker_set, propagator, estimators);
+      run_afqmc<MEM>(*mpi, params.output_name, stage, Eshifts, wsets, propagators, estimators, trial_wavefunctions);
     }
+
+    walker_sets.insert_or_assign(walker_set_name, std::move(wsets[0]));
 
     ++stage_index;
   }
