@@ -31,6 +31,7 @@
 #include "utilities/check.hpp"
 #include "utilities/check_shape.hpp"
 #include "utilities/h5_utils.hpp"
+#include "utilities/Timer.hpp"
 #include "numerics/nda_functions.hpp"
 
 #include "nda/h5.hpp"
@@ -40,6 +41,7 @@
 
 #include "numerics/sparse/sparse.hpp"
 #include "numerics/shared_array/const_shared_array.hpp"
+#include "numerics/operations/tensor.hpp"
 #include "AFQMC/Hamiltonians/hdf5_helpers.hpp"
 #include "AFQMC/HamiltonianOperations/detail/one_body.hpp"
 #include "RealDenseHamiltonian.h"
@@ -49,11 +51,29 @@ namespace sfqmc
 namespace afqmc
 {
 
-template<MEMORY_SPACE MEM> HamiltonianOperations<MEM> 
-RealDenseHamiltonian::getHamiltonianOperations(WALKER_TYPES type,
-                 std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
-                 nda::array<PsiT_Matrix<MEM>,2> const& PsiT)
+namespace
 {
+
+// cuTENSOR properties of the contractions with Cholesky tensors stored in single precision
+nda::tensor::device::properties contraction_properties(MixedPrecision precision) {
+  using namespace nda::tensor::device;
+  compute_desc compute = compute_desc::F32;
+  if(precision == MixedPrecision::tf32) {
+    compute = compute_desc::TF32;
+  } else if(precision == MixedPrecision::tf32x3) {
+    compute = compute_desc::TF32X3;
+  }
+  return {.autotune = autotune_mode::INCREMENTAL, .incremental_count = utils::autotune_executions,
+          .jit = jit_mode::DEFAULT, .compute = compute};
+}
+
+template<MEMORY_SPACE MEM, typename CholeskyReal> HamiltonianOperations<MEM>
+build_operations(std::string const& fileName, int max_memory_MB, WALKER_TYPES type,
+                 std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
+                 nda::array<PsiT_Matrix<MEM>,2> const& PsiT,
+                 nda::tensor::device::properties const& tensor_props)
+{
+  using CholeskyComplex = std::complex<CholeskyReal>;
   using nda::range;
   std::string base_error(" Error in RealDenseHamiltonian::getHamiltonianOperations():\n   ");
   auto all  = range::all;
@@ -125,37 +145,53 @@ RealDenseHamiltonian::getHamiltonianOperations(WALKER_TYPES type,
   });
 
   auto Likn = memory::share_from_root(*mpi, [&]() {
-    h5::group g = h5::group(file).open_group("Hamiltonian"); 
-    auto Likn = memory::array<MEM,RealType,4>(nspin_in_H2*npol_in_H2,NMO,NMO,ncv);
-
+    h5::group g = h5::group(file).open_group("Hamiltonian");
     h5::group vgrp = g.open_group("DenseFactorized");
-    utils::h5_read(vgrp,"L",nda::reshape(Likn(), nspin_in_H2, 1, NMO, 1, NMO, ncv));
-    return Likn;
+    if constexpr(std::is_same_v<CholeskyReal, RealType>) {
+      auto Likn = memory::array<MEM,RealType,4>(nspin_in_H2*npol_in_H2,NMO,NMO,ncv);
+      utils::h5_read(vgrp,"L",nda::reshape(Likn(), nspin_in_H2, 1, NMO, 1, NMO, ncv));
+      return Likn;
+    } else {
+      // read and convert one (NMO, ncv) slab at a time, so the full tensor is never held in
+      // double precision
+      nda::array<CholeskyReal,4> Likn(nspin_in_H2*npol_in_H2,NMO,NMO,ncv);
+      nda::array<RealType,2> slab(NMO,ncv);
+      for(long isp = 0; isp < nspin_in_H2; ++isp) {
+        for(long i = 0; i < NMO; ++i) {
+          nda::h5_read(vgrp, "L", slab, std::tuple{isp, 0l, i, 0l, range::all, range::all});
+          Likn(isp,i,all,all) = slab;
+        }
+      }
+      return memory::to_memory_space<MEM>(std::move(Likn));
+    }
   });
-  
+
   mpi->comm.barrier();
 
   auto nel = std::to_array<long>({nact_up, (type == COLLINEAR ? nact_dn : 0l)});
   auto haj = half_rotate_hamiltonian<MEM>(*mpi, nel, nspin, npol, nspin_in_H1, npol_in_H1, NMO, PsiT(), H1());
   
-  nda::array<memory::const_shared_array<MEM,ComplexType,5>,1> Lnak(nspin);
+  nda::array<memory::const_shared_array<MEM,CholeskyComplex,5>,1> Lnak(nspin);
   for(int is = 0; is < nspin; is++) {
-    Lnak(is) = memory::share_from_ranks<MEM,ComplexType,5,1>(*mpi,
+    Lnak(is) = memory::share_from_ranks<MEM,CholeskyComplex,5,1>(*mpi,
         {ndet,npol,ncv,nel[is],NMO},
         [&,is](std::array<long,1> idx, auto&& block) {
       auto [id] = idx;
       if(nel[is] == 0) {
         return;  // empty sector (ndown==0): no rows to half-rotate
       }
-      auto Aai = math::sparse::to_array<'N'>(PsiT(id,is));
+      // PsiT in the precision of the Cholesky tensors
+      auto PsiT_dense = math::sparse::to_array<'N'>(PsiT(id,is));
+      memory::array<MEM,CholeskyComplex,2> Aai(PsiT_dense.shape());
+      math::copy(PsiT_dense, Aai);
       auto Aai_r = memory::to_real_view(Aai);
       auto L_r = memory::to_real_view(block);
       for(int p=0; p<npol; ++p) {
         int ip_f = (is*npol + p) % (nspin_in_H2*npol_in_H2);
 
         auto Aai_is = Aai_r(all,nda::range(p*NMO,(p+1)*NMO),all);
-        nda::tensor::contract(RealType(1.0),Aai_is,"aic",Likn()(ip_f,all,all,all),"ijn",
-                              RealType(0.0),L_r(p,all,all,all,all),"najc");
+        nda::tensor::contract(1.0,Aai_is,"aic",Likn()(ip_f,all,all,all),"ijn",
+                              0.0,L_r(p,all,all,all,all),"najc");
       }
     });
   }
@@ -166,22 +202,37 @@ RealDenseHamiltonian::getHamiltonianOperations(WALKER_TYPES type,
       {nspin_in_H2*npol_in_H2, NMO, NMO},
       [&](std::array<long,2> idx, auto&& block) {
     auto [isp, i] = idx;
-    if constexpr (MEM==HOST_MEMORY) {
-      nda::tensor::contract(RealType(-0.5),Likn()(isp,i,all,all),"jn",
-                                          Likn()(isp,all,all,all),"ljn",
-                            RealType(0.0),block,"l");
+    if constexpr (MEM==HOST_MEMORY && std::is_same_v<CholeskyReal, RealType>) {
+      nda::tensor::contract(-0.5,Likn()(isp,i,all,all),"jn",
+                                 Likn()(isp,all,all,all),"ljn",
+                            0.0,block,"l");
     } else {
-      memory::array<MEM,RealType,1> vt(NMO);
-      nda::tensor::contract(RealType(-0.5),Likn()(isp,i,all,all),"jn",
-                                          Likn()(isp,all,all,all),"ljn",
-                            RealType(0.0),vt,"l");
+      // computed in the precision of the Cholesky tensors, the assignment converts to double
+      memory::array<MEM,CholeskyReal,1> vt(NMO);
+      nda::tensor::contract(-0.5,Likn()(isp,i,all,all),"jn",
+                                 Likn()(isp,all,all,all),"ljn",
+                            0.0,vt,"l");
       block = nda::to_host(vt);
     }
   });
 
-  return HamiltonianOperations<MEM>(Real3IndexFactorization<MEM>(mpi,type,NMO,nact_up,nact_dn,
+  return HamiltonianOperations<MEM>(Real3IndexFactorization<MEM,CholeskyReal>(mpi,type,NMO,nact_up,nact_dn,
        std::move(H1), std::move(haj), std::move(Likn), std::move(Lnak), std::move(v0), E0,
-       max_memory_MB));
+       max_memory_MB, tensor_props));
+}
+
+} // namespace
+
+template<MEMORY_SPACE MEM> HamiltonianOperations<MEM>
+RealDenseHamiltonian::getHamiltonianOperations(WALKER_TYPES type,
+                 std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
+                 nda::array<PsiT_Matrix<MEM>,2> const& PsiT)
+{
+  if(mixed_precision == MixedPrecision::fp64) {
+    return build_operations<MEM,RealType>(fileName, max_memory_MB, type, mpi, PsiT, {});
+  }
+  return build_operations<MEM,float>(fileName, max_memory_MB, type, mpi, PsiT,
+                                     contraction_properties(mixed_precision));
 }
 
 // instantiate templates

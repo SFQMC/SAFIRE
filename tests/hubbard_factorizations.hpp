@@ -333,10 +333,12 @@ inline SingleQTables make_single_q_tables(HubbardSpec const& s) {
 /// closed, so the Cholesky vectors are diagonal: L_n[i,j] = sqrt(U) δ_ni δ_nj.
 /// They are replicated over the nH = nspin_in_H*npol_in_H leading slices that
 /// the variant uses to size the auxiliary-field potential for the target walker.
-template<MEMORY_SPACE MEM>
+/// Likn and Lnak are stored with real type CholeskyReal.
+template<MEMORY_SPACE MEM, typename CholeskyReal = RealType>
 HamiltonianOperations<MEM> build_real3index(
     std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
     HubbardSpec const& s) {
+  using CholeskyComplex = std::complex<CholeskyReal>;
   using nda::range;
   auto all     = range::all;
   long NMO     = s.NMO();
@@ -353,20 +355,20 @@ HamiltonianOperations<MEM> build_real3index(
   auto vexx_h   = detail::host_vexx_diagonal<RealType>(NMO, s.U, nH);
 
   // Likn(nH, NMO, NMO, nCV) with L_n[i,j] = sqU δ_ni δ_nj, replicated over nH.
-  nda::array<RealType, 4> Likn_h(nH, NMO, NMO, nCV);
-  Likn_h() = RealType(0);
+  nda::array<CholeskyReal, 4> Likn_h(nH, NMO, NMO, nCV);
+  Likn_h() = 0.0;
   for(int m = 0; m < nH; ++m) {
     for(long n = 0; n < nCV; ++n) {
-      Likn_h(m, n, n, n) = sqU;
+      Likn_h(m, n, n, n) = CholeskyReal(sqU);
     }
   }
 
   // Lnak(is)(0, ip, n, a, k) = sqU * Psi_block(is,ip)(n,a) δ_{k,n}.
-  nda::array<memory::const_shared_array<MEM, ComplexType, 5>, 1> Lnak(wns);
+  nda::array<memory::const_shared_array<MEM, CholeskyComplex, 5>, 1> Lnak(wns);
   for(int is = 0; is < wns; ++is) {
     long n_is = s.nel_for_spin(is);
-    nda::array<ComplexType, 5> Lnak_h(1, wnp, nCV, n_is, NMO);
-    Lnak_h() = ComplexType(0);
+    nda::array<CholeskyComplex, 5> Lnak_h(1, wnp, nCV, n_is, NMO);
+    Lnak_h() = 0.0;
     for(int ip = 0; ip < wnp; ++ip) {
       auto Pb = psi_block(s, Psi, is, ip);
       for(long a = 0; a < n_is; ++a) {
@@ -376,7 +378,7 @@ HamiltonianOperations<MEM> build_real3index(
     Lnak(is) = detail::to_const_shared<MEM>(mpi, Lnak_h);
   }
 
-  return HamiltonianOperations<MEM>(Real3IndexFactorization<MEM>(
+  return HamiltonianOperations<MEM>(Real3IndexFactorization<MEM, CholeskyReal>(
       mpi, s.walker_type, NMO, s.walker_nup(), s.walker_ndown(),
       detail::to_const_shared<HOST_MEMORY>(mpi, hij_h),
       detail::to_const_shared<MEM>(mpi, haj_h),

@@ -196,6 +196,40 @@ void accumulate(nda::get_value_t<A_t> alpha, A_t const& A, B_t && B) {
   }
 }
 
+// A itself if its value type is T, otherwise a copy of A converted to T, in A's memory space
+template<typename T, nda::MemoryArray A_t>
+auto cast_or_view(A_t const& A) {
+  if constexpr(std::is_same_v<nda::get_value_t<A_t>, T>) {
+    return A();
+  } else {
+    constexpr auto MEM = memory::get_memory_space<A_t>();
+    memory::buffered_array<MEM, T, nda::get_rank<A_t>> B(A.shape());
+    math::copy(A, B);
+    return B;
+  }
+}
+
+// A itself if its value type is T, otherwise an uninitialized T array of A's shape in A's memory
+// space. Results written to it are transferred to A with copy_unless_aliased.
+template<typename T, nda::MemoryArray A_t>
+auto scratch_or_view(A_t&& A) {
+  using A_d = std::decay_t<A_t>;
+  if constexpr(std::is_same_v<nda::get_value_t<A_d>, T>) {
+    return A();
+  } else {
+    constexpr auto MEM = memory::get_memory_space<A_d>();
+    return memory::buffered_array<MEM, T, nda::get_rank<A_d>>(A.shape());
+  }
+}
+
+// B(...) = A(...), unless A is B's memory, in which case there is nothing to do
+template<nda::MemoryArray A_t, nda::MemoryArray B_t>
+void copy_unless_aliased(A_t const& A, B_t&& B) {
+  if(static_cast<void const*>(A.data()) != static_cast<void const*>(B.data())) {
+    math::copy(A, B);
+  }
+}
+
 /*
  *   a(...) = alpha + beta*a(...)
  *

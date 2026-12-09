@@ -70,9 +70,9 @@ requires(math::is_valid_op(op_A))
   } 
 }
 
-// c[i] = op_A(a) * b[i] for a real matrix a and complex b, c on the host. Viewed as real matrices
-// with the real and imaginary parts interleaved along the last dimension, b[i] and c[i] take
-// one real gemm, half the flops of the complex one.
+// c[i] = op_A(a) * b[i] for a real matrix a and complex b, c. Viewed as real arrays with the real
+// and imaginary parts interleaved along the last dimension, b and c take real products, half the
+// flops of the complex ones.
 template<char op_A>
 void _real_times_complex_(nda::MemoryMatrix auto const& a, nda::MemoryArrayOfRank<3> auto const& b,
                           nda::MemoryArrayOfRank<3> auto && c)
@@ -81,22 +81,30 @@ void _real_times_complex_(nda::MemoryMatrix auto const& a, nda::MemoryArrayOfRan
   using B_t = std::decay_t<decltype(b)>;
   using C_t = std::decay_t<decltype(c)>;
   using r_t = nda::get_value_t<A_t>;
-  static_assert(!nda::mem::have_device_compatible_addr_space<A_t,B_t,C_t>, "host only");
   static_assert(std::is_same_v<nda::get_value_t<B_t>, std::complex<r_t>> and
                 nda::have_same_value_type_v<B_t,C_t>, "Failed requirements");
   auto as_real = [](auto&& m) {
     using T = std::conditional_t<std::is_const_v<std::remove_pointer_t<decltype(m.data())>>,
                                  const r_t, r_t>;
-    sfqmc::utils::check(m.strides()[1] == 1, "Stride mismatch");
-    std::array<long,2> shape = {m.extent(0), 2*m.extent(1)};
-    std::array<long,2> strides = {2*m.strides()[0], 1};
-    nda::idx_map<2, 0, nda::C_stride_order<2>, nda::layout_prop_e::none> idxm(shape, strides);
-    return nda::array_view<T,2,nda::C_stride_layout>(idxm, reinterpret_cast<T*>(m.data()));
+    sfqmc::utils::check(m.strides()[2] == 1, "Stride mismatch");
+    std::array<long,3> shape = {m.extent(0), m.extent(1), 2*m.extent(2)};
+    std::array<long,3> strides = {2*m.strides()[0], 2*m.strides()[1], 1};
+    nda::idx_map<3, 0, nda::C_stride_order<3>, nda::layout_prop_e::none> idxm(shape, strides);
+    constexpr MEMORY_SPACE MEM = memory::get_memory_space<std::decay_t<decltype(m)>>();
+    return memory::array_view<MEM,T,3>(idxm, reinterpret_cast<T*>(m.data()));
   };
+  auto b_r = as_real(b);
+  auto c_r = as_real(c);
   // 'H' is 'T' for a real matrix
-  auto a_d = _decorate_gemm_<(op_A == 'H' ? 'T' : op_A)>(a);
-  for(long i = 0; i < b.extent(0); ++i) {
-    nda::blas::gemm(r_t{1.0}, a_d, as_real(b(i,nda::ellipsis{})), r_t{0.0}, as_real(c(i,nda::ellipsis{})));
+  constexpr char op = (op_A == 'H' ? 'T' : op_A);
+  if constexpr (nda::mem::have_device_compatible_addr_space<A_t,B_t,C_t>) {
+    auto [a_s,a_d] = _decorate_contract_<op>(a,"ik");
+    nda::tensor::contract(r_t{1.0},a_d,a_s,b_r,"nkj",r_t{0.0},c_r,"nij");
+  } else {
+    auto a_d = _decorate_gemm_<op>(a);
+    for(long i = 0; i < b.extent(0); ++i) {
+      nda::blas::gemm(r_t{1.0}, a_d, b_r(i,nda::ellipsis{}), r_t{0.0}, c_r(i,nda::ellipsis{}));
+    }
   }
 }
 

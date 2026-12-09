@@ -91,14 +91,32 @@ struct WalkerSetParameters {
 };
 SAFIRE_DEFINE_PARAMETERS(WalkerSetParameters, name, walker_type, from);
 
+// Precision of the Cholesky tensors of dense factorized hamiltonians. fp64 stores them in double.
+// The others store them in single precision and differ in how the GPU contracts them: plain fp32,
+// TF32 tensor cores, or TF32 tensor cores in three passes for about fp32 accuracy.
+enum class MixedPrecision {
+  fp64,
+  fp32,
+  tf32,
+  tf32x3,
+};
+SAFIRE_DEFINE_ENUM(MixedPrecision, {
+  {MixedPrecision::fp64, "fp64"},
+  {MixedPrecision::fp32, "fp32"},
+  {MixedPrecision::tf32, "tf32"},
+  {MixedPrecision::tf32x3, "3xtf32"},
+});
+
 struct HamiltonianParameters {
   std::string name{};
   std::string filename{};
   int max_memory{2000}; // MiB
   bool shift_1body{};
   int buffer_size{4096};
+  MixedPrecision mixed_precision{MixedPrecision::fp64};
 };
-SAFIRE_DEFINE_PARAMETERS(HamiltonianParameters, name, filename, max_memory, shift_1body, buffer_size);
+SAFIRE_DEFINE_PARAMETERS(HamiltonianParameters, name, filename, max_memory, shift_1body, buffer_size,
+                         mixed_precision);
 
 struct PropagatorParameters {
   std::string name{};
@@ -117,7 +135,8 @@ struct PropagatorParameters {
   bool hybrid{true};
   bool printP1eigval{false};
   bool free_projection{false};
-  bool denseP1{false};
+  // Unset: the propagator times dense and sparse 1-body propagators and keeps the faster
+  std::optional<bool> denseP1{};
   std::optional<bool> denseP2{};
   bool debug_verbosity{false};
   bool natural_shift{true};

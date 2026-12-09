@@ -169,8 +169,8 @@ block()
   set_property(GLOBAL PROPERTY h5_FOUND TRUE)
   FetchContent_Declare(
           nda
-          GIT_REPOSITORY "https://github.com/TRIQS/nda.git"
-          GIT_TAG        5046352
+          GIT_REPOSITORY "https://github.com/lukas-weber/nda.git"
+          GIT_TAG        cutensor
           SYSTEM
   )
   FetchContent_MakeAvailable(nda)

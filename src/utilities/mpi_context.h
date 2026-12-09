@@ -14,6 +14,7 @@
 #pragma once
 
 #include "configuration.hpp"
+#include "arch/arch.h"
 #include "utilities/check.hpp"
 #include "mpi3/environment.hpp"
 #include "mpi3/communicator.hpp"
@@ -52,21 +53,34 @@ struct mpi_context_t {
   void broadcast(nda::Array auto&& A, int root = 0)
   {
     utils::check(A.is_contiguous(),"mpi_context_t::broadcast: Array must be contiguous.");
+    synchronize_device(A);
     comm.broadcast_n(A.data(),A.size(),root);
-  } 
+  }
 
   template<typename Op, bool use_gpu = true>
   void all_reduce(nda::Array auto&& A, Op&& op)
   {
     utils::check(A.is_contiguous(),"mpi_context_t::all_reduce: Array must be contiguous.");
+    synchronize_device(A);
     comm.all_reduce_in_place_n(A.data(),A.size(),op);
   }
-  
+
   template<typename Op, bool use_gpu = true>
   void reduce(nda::Array auto&& A, Op&& op, int root = 0)
   {
     utils::check(A.is_contiguous(),"mpi_context_t::all_reduce: Array must be contiguous.");
+    synchronize_device(A);
     comm.reduce_in_place_n(A.data(),A.size(), op, root);
+  }
+
+private:
+  // CUDA-aware MPI reads device memory outside the stream, and nda's cuBLAS and cuTENSOR calls
+  // and our own kernels return before their work is done
+  static void synchronize_device(nda::Array auto const& A)
+  {
+    if constexpr(!nda::mem::on_host<std::decay_t<decltype(A)>>) {
+      arch::device_synchronize();
+    }
   }
 
 };

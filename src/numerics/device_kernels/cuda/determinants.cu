@@ -22,4 +22,10 @@ void log_determinant_from_geqrf(view<std::complex<double> const, 3> a,
   bulk(a.extent(0), f);
 }
 
+void add_trace_shift(double factor, view<std::complex<double>, 3> a)
+{
+  math::detail::add_trace_shift_impl<decltype(a)> f{a, factor};
+  bulk(a.extent(0), f);
+}
+
 } // namespace kernels::device

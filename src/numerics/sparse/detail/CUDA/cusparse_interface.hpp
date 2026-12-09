@@ -108,18 +108,21 @@ void csrmm(char oper_A, char oper_B, typename A::value_type alpha, A const& a, B
         "Mixed real/complex csrmm only with row-major matrices.");
     sfqmc::utils::check(b.indexmap().min_stride() == 1, "Stride mismatch");
     sfqmc::utils::check(c.indexmap().min_stride() == 1, "Stride mismatch");
-    // can bypass this by constructing indexmap with array strides
-    sfqmc::utils::check(b.is_contiguous(), "Layout mismatch");
-    sfqmc::utils::check(c.is_contiguous(), "Layout mismatch");
-    if constexpr (::nda::MemoryMatrix<B>) {
-      memory::array_view< memory::get_memory_space<B>(), const value_type, 2, typename B::layout_policy_t> b_(std::array<long,2>{b.extent(0),2*b.extent(1)},reinterpret_cast<const value_type*>(b.data()));
-      memory::array_view< memory::get_memory_space<C>(), value_type, 2, typename std::decay_t<C>::layout_policy_t> c_(std::array<long,2>{c.extent(0),2*c.extent(1)},reinterpret_cast<value_type*>(c.data()));
-      csrmm(oper_A,oper_B,alpha,a,b_,beta,c_);
-    } else {
-      memory::array_view< memory::get_memory_space<B>(), const value_type, 3, typename B::layout_policy_t> b_(std::array<long,3>{b.extent(0),b.extent(1),2*b.extent(2)},reinterpret_cast<const value_type*>(b.data()));
-      memory::array_view< memory::get_memory_space<C>(), value_type, 3, typename std::decay_t<C>::layout_policy_t> c_(std::array<long,3>{c.extent(0),c.extent(1),2*c.extent(2)},reinterpret_cast<value_type*>(c.data()));
-      csrmm(oper_A,oper_B,alpha,a,b_,beta,c_);
-    }
+    // a real view with the real and imaginary parts interleaved along the last dimension, which
+    // keeps the strides of x, e.g. between the walkers of a walker set
+    auto as_real = []<typename T>(auto const& x, T* ptr) {
+      constexpr int R = ::nda::get_rank<std::decay_t<decltype(x)>>;
+      auto shape   = x.shape();
+      auto strides = x.strides();
+      shape[R-1] *= 2;
+      for(int i = 0; i < R-1; ++i) {
+        strides[i] *= 2;
+      }
+      ::nda::idx_map<R, 0, ::nda::C_stride_order<R>, ::nda::layout_prop_e::none> idxm(shape, strides);
+      return memory::array_view<MEM, T, R>(idxm, ptr);
+    };
+    csrmm(oper_A, oper_B, alpha, a, as_real(b, reinterpret_cast<const value_type*>(b.data())), beta,
+          as_real(c, reinterpret_cast<value_type*>(c.data())));
     return;
   } else {
     static_assert( std::is_same_v<value_type,::nda::get_value_t<B>>, "value_type mismatch.");

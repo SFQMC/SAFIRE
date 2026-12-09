@@ -13,9 +13,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <chrono>
+#include <limits>
 #include <span>
 #include <string>
+#include "configuration.hpp"
+#include "arch/arch.h"
 #include "IO/banner.hpp"
 #include "IO/app_loggers.h"
 #include "utilities/check.hpp"
@@ -37,6 +41,9 @@ struct Timer {
    * Times the region between its construction and stop(); the destructor stops a handle that
    * still runs, so an early return or a thrown exception is still accounted for.
    *
+   * Device work runs asynchronously, so if the run uses a device, both ends synchronize it: the
+   * region then counts the device work it launched, but none launched before it.
+   *
    * Neither copyable nor movable, so a handle cannot outlive the scope that started it.
    */
   class Handle {
@@ -44,7 +51,10 @@ struct Timer {
     Timer* timer_;
 
   public:
-    explicit Handle(Timer& t) : start_(std::chrono::steady_clock::now()), timer_(&t) {}
+    explicit Handle(Timer& t) : timer_(&t) {
+      arch::device_synchronize();
+      start_ = std::chrono::steady_clock::now();
+    }
     Handle(Handle const&) = delete;
     Handle(Handle&&) = delete;
     Handle& operator=(Handle const&) = delete;
@@ -57,6 +67,7 @@ struct Timer {
 
     void stop() {
       check(timer_ != nullptr, "Timer::Handle::stop() called on a handle that is not timing");
+      arch::device_synchronize();
       timer_->total_time += std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
       timer_->ncalls++;
       timer_ = nullptr;
@@ -84,11 +95,27 @@ inline void print_timers(std::span<Timer* const> timers) {
   app_log_flush();
 }
 
-/// Returns the time in seconds taken by a single call to f.
-inline double function_timer(auto&& f) {
-  auto start = std::chrono::steady_clock::now();
-  f();
-  return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+/// How often autotuning executes each candidate before it picks one
+inline constexpr int autotune_executions = 4;
+
+/// Seconds of the fastest of n calls of f. Device work runs asynchronously, so for device MEM each
+/// call is timed between device synchronizations; the minimum discards the slow first call that
+/// creates plans and buffers.
+template<MEMORY_SPACE MEM>
+double function_timer(auto&& f, int n) {
+  double best = std::numeric_limits<double>::infinity();
+  for(int i = 0; i < n; ++i) {
+    if constexpr(MEM != HOST_MEMORY) {
+      arch::device_synchronize();
+    }
+    auto start = std::chrono::steady_clock::now();
+    f();
+    if constexpr(MEM != HOST_MEMORY) {
+      arch::device_synchronize();
+    }
+    best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+  }
+  return best;
 }
 
 }

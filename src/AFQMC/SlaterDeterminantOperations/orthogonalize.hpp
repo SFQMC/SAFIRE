@@ -21,10 +21,18 @@
 #include "nda/nda.hpp"
 #include "nda/tensor.hpp" 
 #include "numerics/sparse/sparse.hpp"
+#include "numerics/operations/add_diagonal.hpp"
 #include "numerics/operations/determinants.hpp"
 #include "numerics/operations/tensor.hpp"
 #include "numerics/nda_linalg_lapack_extensions.hpp"
-  
+
+#if defined(ENABLE_DEVICE)
+#include <limits>
+#include "nda/blas/interface/cublas_interface.hpp"
+#include "nda/lapack/interface/cusolver_interface.hpp"
+#include "numerics/device_kernels/device_api.hpp"
+#endif
+
 namespace sfqmc
 { 
 namespace afqmc
@@ -126,6 +134,53 @@ namespace det_ops
       quick_sort(A,B,0,n-1);
     }
 
+#if defined(ENABLE_DEVICE)
+    /*
+     * Shifted CholeskyQR3 (Fukaya et al., SIAM J. Sci. Comput. 42, A477 (2020)) of a batch of
+     * walkers, built from batched BLAS-3 calls only: the number of launches does not depend on the
+     * number of walkers.
+     *
+     * Read column-major, walker w is B = A_w^T (n x M, ld n). With C = B B^H = conj(A_w^H A_w)
+     * = L L^H, L = R^T, and A_w <- A_w R^{-1} is B <- L^{-1} B, so the walkers are used in place.
+     * The first pass shifts C by a multiple of ||A_w||_F^2, which keeps the Cholesky factorization
+     * stable up to kappa(A) ~ 1/u; the two plain passes after it make Q orthonormal to working
+     * precision. The diagonal of each R is real and positive, so log det R is real.
+     */
+    template<nda::MemoryArrayOfRank<3> A_t, nda::MemoryVector B_t>
+    void cholesky_qr3(A_t && A, B_t && log_detR)
+    {
+      using T = std::complex<double>;
+      static_assert(std::is_same_v<nda::get_value_t<A_t>, T>, "Type mismatch");
+      constexpr MEMORY_SPACE MEM = memory::get_memory_space<std::decay_t<A_t>>();
+      auto [nw, M, n] = A.shape();
+      utils::check(A.strides()[1] == n and A.strides()[2] == 1, "cholesky_qr3: walker rows must be contiguous");
+
+      memory::buffered_array<MEM,T,3,nda::F_layout> C(n,n,nw);
+      memory::buffered_array<MEM,T,2> scl(nw,n);
+      memory::buffered_array<MEM,int,1> info(nw);
+      memory::buffered_array<MEM,T*,1> ptrs(2*nw);
+      T** C_ptrs = ptrs.data();
+      T** A_ptrs = ptrs.data() + nw;
+      kernels::device::batch_pointers(C.data(), n*n, nw, C_ptrs);
+      kernels::device::batch_pointers(A.data(), A.strides()[0], nw, A_ptrs);
+
+      double const u = 0.5 * std::numeric_limits<double>::epsilon();
+      double const shift_factor = 11.0 * (double(M)*n + double(n)*(n+1)) * u;
+
+      for(int pass = 0; pass < 3; ++pass) {
+        // C(:,:,w) = conj(A_w^H A_w); conj needs a transposed operand, so C has to be F-layout
+        nda::blas::gemm(1.0, nda::transpose(A), nda::conj(A), 0.0, C);
+        if(pass == 0) {
+          math::add_trace_shift(shift_factor, nda::transpose(C));
+        }
+        nda::lapack::device::potrf_batch('L', n, C_ptrs, n, info.data(), nw);
+        nda::blas::device::trsm_batch('L', 'L', 'N', 'N', n, M, 1.0, const_cast<T const**>(C_ptrs), n, A_ptrs, n, nw);
+        // with a positive real diagonal, this is sum_i log L_ii
+        math::log_determinant_from_geqrf(nda::transpose(C), scl, log_detR);
+      }
+    }
+#endif
+
   }
 
 template<nda::MemoryArrayOfRank<3> A_t, nda::MemoryVector B_t>
@@ -141,30 +196,34 @@ void orthogonalize(A_t && A, B_t && log_detR)
   if(A.size()==0) return;
   utils::check( log_detR.extent(0) >= Nw, "Size mismatch");
 
-  // transposing for now, can call geqlf if available in principle
-  memory::buffered_array<MEM,Type,3> Q(Nw,Nel,M);
-  memory::buffered_array<MEM,Type,2> tau(Nw,Nel);
-  memory::buffered_array<MEM,Type,2> scl(Nw,Nel);
-  memory::buffered_array<MEM,Type,1> work;
+#if defined(ENABLE_DEVICE)
+  if constexpr(nda::mem::have_device_compatible_addr_space<A_t>) {
+    detail::cholesky_qr3(A, log_detR(nda::range(Nw)));
+  } else
+#endif
+  {
+    // transposing for now, can call geqlf if available in principle
+    memory::buffered_array<MEM,Type,3> Q(Nw,Nel,M);
+    memory::buffered_array<MEM,Type,2> tau(Nw,Nel);
+    memory::buffered_array<MEM,Type,2> scl(Nw,Nel);
+    memory::buffered_array<MEM,Type,1> work;
 
-  nda::tensor::assign(A,"nab",Q,"nba");
-  nda::lapack::geqrf(nda::transpose(Q),nda::transpose(tau),work);
+    nda::tensor::assign(A,"nab",Q,"nba");
+    nda::lapack::geqrf(nda::transpose(Q),nda::transpose(tau),work);
 
-  // log(Det)
-  math::log_determinant_from_geqrf(Q,scl,log_detR(nda::range(Nw)));
-  
-  // Q
-  nda::lapack::gqr(nda::transpose(Q),nda::transpose(tau),work);
+    // log(Det)
+    math::log_determinant_from_geqrf(Q,scl,log_detR(nda::range(Nw)));
 
-  // copy back
-  nda::tensor::assign(Q,"nab",A,"nba");
+    // Q
+    nda::lapack::gqr(nda::transpose(Q),nda::transpose(tau),work);
 
-  // scale A by scl, to make sign of determinant consistent
-  if constexpr (nda::mem::have_device_compatible_addr_space<A_t>) {
-    nda::tensor::elementwise(1.0, scl, "wn", 1.0, A, "win", nda::tensor::binary_op::PROD);
-  } else {
-    for (int i = 0; i < M; ++i)
+    // copy back
+    nda::tensor::assign(Q,"nab",A,"nba");
+
+    // scale A by scl, to make sign of determinant consistent
+    for(int i = 0; i < M; ++i) {
       A(nda::range::all,i,nda::range::all) *= scl();
+    }
   }
 }
 

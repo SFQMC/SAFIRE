@@ -223,7 +223,10 @@ void estimators_reduced_density_matrix(std::shared_ptr<utils::mpi_context_t<boos
   apply_defaults(wfn_params, ham.getHamType());
   auto wfn = Wavefunction<MEM>::from_params(mpi, wfn_params, type, false, ham, nwalk);
 
-  PropagatorParameters prop_params{.name = "prop0"};
+  // At this dt the sparse cut drops every off-diagonal element of P1. A diagonal P1 cannot excite the
+  // references, so the BP RDM matches the mixed one to roundoff. A dense P1 keeps O(dt) excitations,
+  // which a multi-determinant trial amplifies beyond the tolerance.
+  PropagatorParameters prop_params{.name = "prop0", .denseP1 = false};
   apply_defaults(prop_params, ham.getHamType());
   // propagate with dt=0 so the BP RDM should match the mixed estimate
   // we cannot actually use exactly 0 because that changes the sparsity structure in model hamiltonians

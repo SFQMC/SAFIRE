@@ -45,6 +45,7 @@ namespace arch
 {
   void init(bool use_gpu);
   void check_device_configuration();
+  // waits for all device work; does nothing unless init set up a device for this run
   void device_synchronize();
 }
 }

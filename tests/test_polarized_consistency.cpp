@@ -187,7 +187,9 @@ run_result run_polarized(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commu
   wfn.runtime_optimization(wset);
 
   RealType dt = 0.01;
-  PropagatorParameters prop_params{.name = "prop0"};
+  // The timed dense/sparse choice can differ between the representations, and the sparse cut moves
+  // the walkers by about 1e-8 per step. A dense P1 applies the same exact matrix to both.
+  PropagatorParameters prop_params{.name = "prop0", .denseP1 = true};
   apply_defaults(prop_params, ham.getHamType());
   Propagator<MEM> prop{AFQMCBasePropagator<MEM>(prop_params, mpi, wfn, rng_dev, dt)};
 

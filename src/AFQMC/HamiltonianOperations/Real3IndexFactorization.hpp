@@ -19,12 +19,14 @@
 #include "AFQMC/config.h"
 #include "IO/banner.hpp"
 #include "utilities/check.hpp"
+#include "utilities/check_shape.hpp"
 #include "utilities/freemem.h"
 #include "utilities/memory_utils.hpp"
 #include "utilities/mpi_context.h"
 #include "utilities/check_strides.hpp"
 #include "numerics/shared_array/const_shared_array.hpp"
 #include "numerics/nda_functions.hpp"
+#include "numerics/operations/tensor.hpp"
 #include "detail/one_body.hpp"
 
 #include "AFQMC/Wavefunctions/detail/phmsd_impl.hpp"
@@ -34,9 +36,16 @@ namespace sfqmc
 namespace afqmc
 {
 
-template<MEMORY_SPACE MEM>
+// CholeskyReal is the real type Likn and Lnak are stored in. With float, the contractions
+// involving them run in single precision on copies of G and X, and the results are written back
+// into the double arrays of the interface. The one-body terms, E0 and vexx stay double. On the
+// device, these contractions run with tensor_props, which selects e.g. TF32 tensor cores.
+template<MEMORY_SPACE MEM, typename CholeskyReal = RealType>
 class Real3IndexFactorization
 {
+  using CholeskyComplex = std::complex<CholeskyReal>;
+  static constexpr bool mixed = !std::is_same_v<CholeskyReal, RealType>;
+
 public:
   HamiltonianType getHamType() const { return HamiltonianType::real_dense_factorized; }
 
@@ -47,12 +56,13 @@ public:
         int ndown_,
         memory::const_shared_array<HOST_MEMORY,ComplexType,3>&& hij_,
         memory::const_shared_array<MEM,ComplexType,3>&& haj_,
-        memory::const_shared_array<MEM,RealType,4>&& vik,
-        nda::array<memory::const_shared_array<MEM,ComplexType,5>,1>&& vnak_,
+        memory::const_shared_array<MEM,CholeskyReal,4>&& vik,
+        nda::array<memory::const_shared_array<MEM,CholeskyComplex,5>,1>&& vnak_,
         memory::const_shared_array<HOST_MEMORY,RealType,3>&& v0_,
         RealType e0_,
-        long maxMem = 2000)
-      : mpi(ctxt), 
+        long maxMem = 2000,
+        nda::tensor::device::properties const& tensor_props_ = {})
+      : mpi(ctxt),
         walker_type(type),
         NMO(NMO_),
         nup(nup_),
@@ -64,7 +74,8 @@ public:
         Likn(std::move(vik)),
         Lnak(std::move(vnak_)),
         vexx(std::move(v0_)),
-        E0(e0_)
+        E0(e0_),
+        tensor_props(tensor_props_)
   {
     nCV = Likn.extent(3);
     int npol  = (walker_type == NONCOLLINEAR) ? 2 : 1;
@@ -90,8 +101,9 @@ public:
     utils::check(vexx.shape() == std::array<long,3>{nspin_H2*npol_H2,NMO,NMO},
                  "Real3IndexFactorization: Size mismatch");
     app_log(1, section("Static memory usage by Real3IndexFactorization (node 0)"));
-    app_log(1,"Likn: {}", utils::format_bytes(Likn.size() * sizeof(RealType)));
-    app_log(1,"Lnak: {}", utils::format_bytes((Lnak(0).size() + (nspin==2?Lnak(1).size():0.0)) * sizeof(ComplexType)));
+    app_log(1,"Cholesky tensors stored in {} precision", (mixed ? "single" : "double"));
+    app_log(1,"Likn: {}", utils::format_bytes(Likn.size() * sizeof(CholeskyReal)));
+    app_log(1,"Lnak: {}", utils::format_bytes((Lnak(0).size() + (nspin==2?Lnak(1).size():0.0)) * sizeof(CholeskyComplex)));
     app_log(1,"Buffer memory limited to (not yet allocated) : {} MB", max_memory_MB);
     utils::memory_report();
   }
@@ -156,21 +168,34 @@ public:
     E() = ComplexType(0.0);
     if(addH1) E(all,0) = E0;
 
-    memory::buffered_array<MEM,ComplexType,2> Kl((addEJ?nwalk:0),(addEJ?nCV:0));
-    if(addEJ) Kl() = ComplexType(0.0);
+    // EXX and EJ, in the precision of the Cholesky tensors
+    auto E2 = math::scratch_or_view<CholeskyComplex>(E(all,range(1,3)));
+    E2() = 0.0;
+
+    memory::buffered_array<MEM,CholeskyComplex,2> Kl((addEJ?nwalk:0),(addEJ?nCV:0));
+    if(addEJ) {
+      Kl() = 0.0;
+    }
 
     utils::check(G.is_contiguous(), "Layout mismatch");
     memory::array_view<MEM,const ComplexType,3> G3d(std::array<long,3>{nwalk,nel,npol*NMO},G.data());
+    auto Gs = math::cast_or_view<CholeskyComplex>(G);
+    memory::array_view<MEM,const CholeskyComplex,3> Gs3d(std::array<long,3>{nwalk,nel,npol*NMO},Gs.data());
 
-    for(int is=0; is<nspin; ++is) 
-      energy_impl(is, E, G3d(all,range(is*nup,nup+is*ndown),all), idet, Kl,
-                addH1, addEJ, addEXX);
-
-    if (addEJ)
-    {
-      RealType scl = (walker_type == CLOSED ? 4.0 : 1.0);
-      nda::tensor::contract(ComplexType(0.5*scl),Kl,"wn",Kl,"wn",ComplexType(1.0),E(all,2),"w");
+    for(int is=0; is<nspin; ++is) {
+      energy_impl(is, E, E2, G3d(all,range(is*nup,nup+is*ndown),all),
+                  Gs3d(all,range(is*nup,nup+is*ndown),all), idet, Kl, addH1, addEJ, addEXX);
     }
+
+    if(addEJ) {
+      RealType scl = (walker_type == CLOSED ? 4.0 : 1.0);
+      if constexpr(MEM==HOST_MEMORY) {
+        nda::tensor::contract(CholeskyReal(0.5*scl),Kl,"wn",Kl,"wn",1.0,E2(all,1),"w");
+      } else {
+        nda::tensor::device::contract(CholeskyReal(0.5*scl),Kl,"wn",Kl,"wn",1.0,E2(all,1),"w",E2(all,1),tensor_props);
+      }
+    }
+    math::copy_unless_aliased(E2, E(all,range(1,3)));
   }
 
   void energy(SpinTypes spin_component,
@@ -198,15 +223,27 @@ public:
     E() = ComplexType(0.0);
 
     // by convention, add E0 only to Alpha
-    if(addH1 and (spin_component == Alpha)) E(all,0) = E0; 
-    if(addEJ) EJn() = ComplexType(0.0);
+    if(addH1 and (spin_component == Alpha)) E(all,0) = E0;
+
+    // EXX and EJn, in the precision of the Cholesky tensors
+    auto E2 = math::scratch_or_view<CholeskyComplex>(E(all,range(1,3)));
+    E2() = 0.0;
+    auto EJs = math::scratch_or_view<CholeskyComplex>(EJn);
+    if(addEJ) {
+      EJs() = 0.0;
+    }
 
     utils::check(G.is_contiguous(), "Layout mismatch");
     memory::array_view<MEM,const ComplexType,3> G3d(std::array<long,3>{nwalk,nel,npol*NMO},G.data());
+    auto Gs = math::cast_or_view<CholeskyComplex>(G);
+    memory::array_view<MEM,const CholeskyComplex,3> Gs3d(std::array<long,3>{nwalk,nel,npol*NMO},Gs.data());
 
-    energy_impl(ispin, E, G3d, idet, EJn, addH1, addEJ, addEXX);
-    if (addEJ)
-      nda::tensor::contract(ComplexType(0.5),EJn,"wn",EJn,"wn",ComplexType(1.0),E(all,2),"w");
+    energy_impl(ispin, E, E2, G3d, Gs3d, idet, EJs, addH1, addEJ, addEXX);
+    math::copy_unless_aliased(E2, E(all,range(1,3)));
+    if(addEJ) {
+      math::copy_unless_aliased(EJs, EJn);
+      nda::tensor::contract(0.5,EJn,"wn",EJn,"wn",1.0,E(all,2),"w");
+    }
   }
 
   void ph_reference_energy(SpinTypes spin_component,
@@ -297,30 +334,37 @@ public:
     v() = ComplexType(0.0);
 
     // scale by sqrt(dt)
-    RealType a(std::sqrt(dt));
+    auto a = CholeskyReal(std::sqrt(dt));
 
     if constexpr (MEM==HOST_MEMORY) {
+      // the assignments to and from the buffers convert between the precisions
       auto v4d = nda::reshape(v,std::array<long,4>{nstot,nwalk,nptot,NMO*NMO});;
-      memory::buffered_array<MEM,ComplexType,2> Xt(nCV,nwalk);
-      memory::buffered_array<MEM,ComplexType,2> vt(NMO*NMO,nwalk);
+      memory::buffered_array<MEM,CholeskyComplex,2> Xt(nCV,nwalk);
+      memory::buffered_array<MEM,CholeskyComplex,2> vt(NMO*NMO,nwalk);
       Xt() = nda::transpose(X());
       for (int is = 0, isp=0; is < nstot; is++) {
         for (int ip = 0; ip < nptot; ip++, ++isp) {
           auto Ln = nda::reshape(Likn()(isp%(nstot*nptot),nda::ellipsis{}),std::array<long,2>{NMO*NMO,nCV});;
-          nda::blas::gemm(a,Ln,Xt,RealType(0.0),vt);
-          v4d(is,all,ip,all) = nda::transpose(vt()); 
+          nda::blas::gemm(a,Ln,Xt,0.0,vt);
+          v4d(is,all,ip,all) = nda::transpose(vt());
         }
       }
     } else {
-      auto Xr = memory::to_real_view(X);
-      auto vr = memory::to_real_view(v);
+      auto Xs = math::cast_or_view<CholeskyComplex>(X);
+      auto vs = math::scratch_or_view<CholeskyComplex>(v);
+      if constexpr(mixed) {
+        vs() = 0.0;  // in double, vs is v, zeroed above
+      }
+      auto Xr = memory::to_real_view(Xs);
+      auto vr = memory::to_real_view(vs);
       for (int is = 0, isp=0; is < nstot; is++) {
         for (int ip = 0; ip < nptot; ip++, ++isp) {
           auto Ln = Likn()(isp%(nstot*nptot),all,all,all);
           auto v_ = vr(is,all,range(ip*NMO,(ip+1)*NMO),all,all);
-          nda::tensor::contract(a, Ln, "ijn", Xr, "wnc", RealType(1.0), v_, "wijc");
+          nda::tensor::device::contract(a, Ln, "ijn", Xr, "wnc", 1.0, v_, "wijc", v_, tensor_props);
         }
       }
+      math::copy_unless_aliased(vs, v);
     }
     return v;
   }
@@ -347,25 +391,28 @@ public:
     utils::check(G.is_contiguous(), "Layout mismatch");
 
     // scale a by sqrt(dt)
-    RealType a(std::sqrt(dt) * (walker_type == CLOSED ? 2.0 : 1.0));
-    
-    v() = ComplexType(0.0);
+    auto a = CholeskyReal(std::sqrt(dt) * (walker_type == CLOSED ? 2.0 : 1.0));
+
+    // G and v in the precision of the Cholesky tensors
+    auto Gs = math::cast_or_view<CholeskyComplex>(G);
+    auto vs = math::scratch_or_view<CholeskyComplex>(v);
+    vs() = 0.0;
 
     if (Lnak(0).extent(0) == 1)
     {
-      memory::array_view<MEM,const ComplexType,3> G3d(std::array<long,3>{nwalk,nel,npol*NMO},G.data());
+      memory::array_view<MEM,const CholeskyComplex,3> G3d(std::array<long,3>{nwalk,nel,npol*NMO},Gs.data());
       //Lnak(idet,ispin,ipol,n,a,k) * G(w,a,k)
       if constexpr (MEM==HOST_MEMORY) {
         if(npol==1 and nspin==1) {
           auto Ln = nda::reshape(Lnak(0)()(0,0,nda::ellipsis{}),std::array<long,2>{nCV,nup*NMO});
-          nda::blas::gemm(ComplexType(a), G, nda::transpose(Ln), ComplexType(0.0), v);
+          nda::blas::gemm(a, Gs, nda::transpose(Ln), 0.0, vs);
         } else {
           for (int is = 0; is < nspin; is++) {
             for (int ip = 0; ip < npol; ip++) {
               for(int ia=0; ia<(is==0?nup:ndown); ++ia) {
                 auto Ln = Lnak(is)()(0,ip,all,ia,all);
                 auto G_ = G3d(all,is*nup+ia,range(ip*NMO,(ip+1)*NMO));
-                nda::blas::gemm(ComplexType(a), G_(), nda::transpose(Ln()), ComplexType(1.0), v);
+                nda::blas::gemm(a, G_(), nda::transpose(Ln()), 1.0, vs);
               }
             }
           }
@@ -381,50 +428,52 @@ public:
             auto Ln = Lnak(is)()(0,ip,all,range(nel_is),all);
             auto G_ = G3d(all,range(is*nup,nup+is*ndown),range(ip*NMO,(ip+1)*NMO));
             // KE: Likely need to transpose Ln, check on GPU build first!
-            nda::tensor::contract(ComplexType(a), G_, "wak",  Ln, "nak", ComplexType(1.0), v, "wn");
+            nda::tensor::device::contract(a, G_, "wak",  Ln, "nak", 1.0, vs, "wn", vs, tensor_props);
           }
         }
       }
     }
     else
     {
-      memory::array_view<MEM,const ComplexType,6> G6d(std::array<long,6>{nwalk,nspin,npol,NMO,npol,NMO},G.data());
+      memory::array_view<MEM,const CholeskyComplex,6> G6d(std::array<long,6>{nwalk,nspin,npol,NMO,npol,NMO},Gs.data());
       //Likn(nstot*nptot,NMO,NMO,nCV) * G(w,s,i,k)
       if constexpr (MEM==HOST_MEMORY) {
-        memory::buffered_array<MEM,ComplexType,3> Gt(NMO,NMO,nwalk);
+        memory::buffered_array<MEM,CholeskyComplex,3> Gt(NMO,NMO,nwalk);
         auto Gt2d = nda::reshape(Gt,std::array<long,2>{NMO*NMO,nwalk});
-        memory::buffered_array<MEM,ComplexType,2> vt(nCV,nwalk);
+        memory::buffered_array<MEM,CholeskyComplex,2> vt(nCV,nwalk);
         if(npol==1) {
-          memory::array_view<MEM,const ComplexType,3> Gwsij(std::array<long,3>{nwalk,nspin,NMO*NMO},G.data());
+          memory::array_view<MEM,const CholeskyComplex,3> Gwsij(std::array<long,3>{nwalk,nspin,NMO*NMO},Gs.data());
           for (int is = 0; is < nspin; is++) {
             auto Ln = nda::reshape(Likn()(is%nstot,nda::ellipsis{}), std::array<long,2>{NMO*NMO,nCV});
             Gt2d() = nda::transpose(Gwsij(all,is,all));
-            nda::blas::gemm(a, nda::transpose(Ln), Gt2d, RealType(0.0), vt);
-            v() += nda::transpose(vt());
+            nda::blas::gemm(a, nda::transpose(Ln), Gt2d, 0.0, vt);
+            vs() += nda::transpose(vt());
           }
         } else {
           for (int is = 0, isp=0; is < nspin; is++) {
             for (int ip = 0; ip < npol; ip++, ++isp) {
               auto Ln = nda::reshape(Likn()(isp%(nstot*nptot),nda::ellipsis{}), std::array<long,2>{NMO*NMO,nCV});
-              for(int iw=0; iw<nwalk; ++iw) 
+              for(int iw=0; iw<nwalk; ++iw) {
                 Gt(all,all,iw) = G6d(iw,is,ip,all,ip,all);
-              nda::blas::gemm(a, nda::transpose(Ln), Gt2d, RealType(0.0), vt);
-              v() += nda::transpose(vt());
-            }  
-          }  
+              }
+              nda::blas::gemm(a, nda::transpose(Ln), Gt2d, 0.0, vt);
+              vs() += nda::transpose(vt());
+            }
+          }
         }
       } else {
         auto Gr = memory::to_real_view(G6d);
-        auto vr = memory::to_real_view(v);
+        auto vr = memory::to_real_view(vs);
         for (int is = 0, isp=0; is < nspin; is++) {
           for (int ip = 0; ip < npol; ip++, ++isp) {
             auto Ln = Likn()(isp%(nstot*nptot),all,all,all);
             auto G_ = Gr(all,is,ip,all,ip,all,all);
-            nda::tensor::contract(a, Ln, "ijn", G_, "wijc", RealType(1.0), vr, "wnc");
+            nda::tensor::device::contract(a, Ln, "ijn", G_, "wijc", 1.0, vr, "wnc", vr, tensor_props);
           }
         }
       }
     }
+    math::copy_unless_aliased(vs, v);
   }
 
   std::tuple<int,int> vHS_dims() const {
@@ -455,11 +504,11 @@ private:
   memory::const_shared_array<MEM,ComplexType,3> haj;
 
   //Cholesky Tensor Lik(nstot_H2*nptot_H2,NMO,NMO,nCV)
-  memory::const_shared_array<MEM,RealType,4> Likn;
+  memory::const_shared_array<MEM,CholeskyReal,4> Likn;
 
   // half-tranformed Cholesky tensor
   // Lnak(ispin)(idet,ipol,n,a,k)
-  nda::array<memory::const_shared_array<MEM,ComplexType,5>,1> Lnak;
+  nda::array<memory::const_shared_array<MEM,CholeskyComplex,5>,1> Lnak;
 
   // one-body piece of Hamiltonian factorization
   memory::const_shared_array<HOST_MEMORY,RealType,3> vexx;
@@ -473,9 +522,16 @@ private:
   // zero of energy
   RealType E0;
 
+  // cuTENSOR properties of the contractions with Likn and Lnak on the device
+  nda::tensor::device::properties tensor_props;
+
+  // The one-body term uses G and goes into E(:,0), the two-body terms use Gs, the same G in the
+  // precision of the Cholesky tensors, and go into E2 = (EXX, EJ) and Kl.
   void energy_impl(int ispin,
               nda::MemoryMatrix auto&& E,
+              nda::MemoryMatrix auto&& E2,
               nda::MemoryArrayOfRank<3> auto const& G,
+              nda::MemoryArrayOfRank<3> auto const& Gs,
               int idet,
               nda::MemoryMatrix auto && Kl,
               bool addH1  = true,
@@ -491,10 +547,13 @@ private:
     int npol = (walker_type == NONCOLLINEAR ? 2 : 1);
     int nel[2] = {nup,ndown};
     RealType scl = (walker_type == CLOSED ? 2.0 : 1.0);
-    utils::check(G.shape() == std::array<long,3>{nwalk,nel[ispin],npol*NMO}, "Size mismatch");
-    utils::check(E.extent(0)==nwalk and E.extent(1)==3, "Size mismatch");
-    if (addEJ)
-      utils::check(Kl.extent(0) == nwalk and Kl.extent(1) == nCV, "Size mismatch");
+    utils::check_shape(G, "G", nwalk, nel[ispin], npol*NMO);
+    utils::check_shape(Gs, "Gs", nwalk, nel[ispin], npol*NMO);
+    utils::check_shape(E, "E", nwalk, 3);
+    utils::check_shape(E2, "E2", nwalk, 2);
+    if(addEJ) {
+      utils::check_shape(Kl, "Kl", nwalk, nCV);
+    }
 
     // Empty spin sector, nothing to do.
     if (nel[ispin] == 0)
@@ -511,19 +570,20 @@ private:
       // MAM: if the memory available in the MR is larger than max_memory_MB, use it!
       int max_nCV = 0;
       long LBytes = max_memory_MB * 1024L * 1024L;
-      int Bytes   = int(LBytes / long(nwalk * nel[ispin] * nel[ispin] * sizeof(ComplexType)));
+      int Bytes   = int(LBytes / long(nwalk * nel[ispin] * nel[ispin] * sizeof(CholeskyComplex)));
       max_nCV     = std::min(std::max(1, Bytes), nCV);
       utils::check(max_nCV > 0 and max_nCV <= nCV, "Logic error!!!");
 
       // [ndet,npol,nCV,nup,NMO]
-      auto L3d = nda::reshape(Lnak(ispin)()(idet,nda::ellipsis{}), 
+      auto L3d = nda::reshape(Lnak(ispin)()(idet,nda::ellipsis{}),
                               std::array<long,3>{npol,nCV*nel[ispin],NMO});
- 
+
       // contiguous G to allow use of gemm
-      bool needs_Gc = (MEM==HOST_MEMORY and not (npol==1 and G.is_contiguous()));
-      memory::buffered_array<MEM,ComplexType,3> Gc((needs_Gc?nwalk:0),nel[ispin],npol*NMO); 
-      if(needs_Gc)
-        Gc() = G();
+      bool needs_Gc = (MEM==HOST_MEMORY and not (npol==1 and Gs.is_contiguous()));
+      memory::buffered_array<MEM,CholeskyComplex,3> Gc((needs_Gc?nwalk:0),nel[ispin],npol*NMO);
+      if(needs_Gc) {
+        Gc() = Gs();
+      }
 
       int nv = 0;
       while (nv < nCV)
@@ -533,24 +593,27 @@ private:
 
         if constexpr (MEM==HOST_MEMORY) {
 
-          memory::buffered_array<MEM,ComplexType,4> Twbna(nwalk,nel[ispin],nvecs,nel[ispin]); 
+          memory::buffered_array<MEM,CholeskyComplex,4> Twbna(nwalk,nel[ispin],nvecs,nel[ispin]);
           auto T2d = nda::reshape(Twbna, std::array<long,2>{nwalk*nel[ispin],nvecs*nel[ispin]});
 
-          if(npol==1 and G.is_contiguous()) {
-            auto G2d = nda::reshape(G, std::array<long,2>{nwalk*nel[ispin],NMO});
+          if(npol==1 and Gs.is_contiguous()) {
+            auto G2d = nda::reshape(Gs, nwalk*nel[ispin], NMO);
             nda::blas::gemm(G2d,nda::transpose(L3d(0,range(nv*nel[ispin],(nv+nvecs)*nel[ispin]),all)),T2d);
           } else {
             auto G3d = nda::reshape(Gc, std::array<long,3>{nwalk*nel[ispin],npol,NMO});
-            T2d() = ComplexType(0.0);
-            for(int ip=0; ip<npol; ++ip) 
-              nda::blas::gemm(ComplexType(1.0),G3d(all,ip,all),nda::transpose(L3d(ip,range(nv*nel[ispin],(nv+nvecs)*nel[ispin]),all)),ComplexType(1.0),T2d);
-          }
-          for(int iw=0; iw<nwalk; ++iw)
-            for(int ia=0; ia<nel[ispin]; ++ia) {
-              E(iw,1) += ComplexType(-0.5*scl)*nda::blas::dot(Twbna(iw,ia,all,ia),Twbna(iw,ia,all,ia));
-              for(int ib=ia+1; ib<nel[ispin]; ++ib)
-                E(iw,1) += ComplexType(-scl)*nda::blas::dot(Twbna(iw,ia,all,ib),Twbna(iw,ib,all,ia));
+            T2d() = 0.0;
+            for(int ip=0; ip<npol; ++ip) {
+              nda::blas::gemm(1.0,G3d(all,ip,all),nda::transpose(L3d(ip,range(nv*nel[ispin],(nv+nvecs)*nel[ispin]),all)),1.0,T2d);
             }
+          }
+          for(int iw=0; iw<nwalk; ++iw) {
+            for(int ia=0; ia<nel[ispin]; ++ia) {
+              E2(iw,0) += CholeskyReal(-0.5*scl)*nda::blas::dot(Twbna(iw,ia,all,ia),Twbna(iw,ia,all,ia));
+              for(int ib=ia+1; ib<nel[ispin]; ++ib) {
+                E2(iw,0) += CholeskyReal(-scl)*nda::blas::dot(Twbna(iw,ia,all,ib),Twbna(iw,ib,all,ia));
+              }
+            }
+          }
 
           if (addEJ) {
             for(int iw=0; iw<nwalk; ++iw)
@@ -560,25 +623,24 @@ private:
 
         } else {
 
-          memory::buffered_array<MEM,ComplexType,4> Twbna(nwalk,nel[ispin],nvecs,nel[ispin]); 
+          memory::buffered_array<MEM,CholeskyComplex,4> Twbna(nwalk,nel[ispin],nvecs,nel[ispin]);
           auto Lna = Lnak(ispin)()(idet,all,range(nv,nv+nvecs),range(nel[ispin]),all);
           // G[nwalk,nel[ispin],npol*NMO]
           std::array<long,4> shape = {nwalk,nel[ispin],npol,NMO};
-          auto str = G.strides();
+          auto str = Gs.strides();
           std::array<long,4> strides = {str[0],str[1],NMO,1};
           nda::idx_map<4, 0, nda::C_stride_order<4>, nda::layout_prop_e::none> idxm(shape,strides);
-          auto G4d = memory::array_view<MEM,const ComplexType,4>(idxm, G.data());
-          nda::tensor::contract(ComplexType(1.0),G4d,"wbpk",Lna,"pnak",ComplexType(0.0),Twbna,"wbna");
+          auto G4d = memory::array_view<MEM,const CholeskyComplex,4>(idxm, Gs.data());
+          nda::tensor::device::contract(1.0,G4d,"wbpk",Lna,"pnak",0.0,Twbna,"wbna",Twbna,tensor_props);
 
           // E[w] = -0.5*scl* sum_abn Twanb * Twbna
-          nda::tensor::contract(ComplexType(-0.5*scl),Twbna,"wanb",Twbna,"wbna",
-                                ComplexType(1.0),E(all,1),"w");
+          nda::tensor::device::contract(CholeskyReal(-0.5*scl),Twbna,"wanb",Twbna,"wbna",1.0,E2(all,0),"w",E2(all,0),tensor_props);
 
           if (addEJ) {
             // kernel!!!
-            for(int ia=0; ia<nel[ispin]; ++ia)
-              nda::tensor::add(ComplexType(1.0),Twbna(all,ia,all,ia),"wn",
-                               ComplexType(1.0),Kl(all,range(nv,nv+nvecs)),"wn");
+            for(int ia=0; ia<nel[ispin]; ++ia) {
+              nda::tensor::add(1.0,Twbna(all,ia,all,ia),"wn",1.0,Kl(all,range(nv,nv+nvecs)),"wn");
+            }
           }
 
         }
@@ -653,17 +715,23 @@ private:
 
     memory::array_view<MEM,ComplexType,4> Twina({nwalk,nel,nCV,nact[is]},Twina_ph.data());
 
+    // Twina is computed in the precision of the Cholesky tensors, but stored in double for
+    // ph_excited_energy
+    auto Gs = math::cast_or_view<CholeskyComplex>(G2d);
+    auto Ts = math::scratch_or_view<CholeskyComplex>(Twina);
+
     if constexpr (MEM==HOST_MEMORY) {
 
       // fix polarization!!!
-      auto G3d = nda::reshape(G2d, std::array<long,3>{nwalk*nel,npol,NMO});
+      auto G3d = nda::reshape(Gs, nwalk*nel, npol, NMO);
       auto L3d = nda::reshape(Lnak(is)()(0,nda::ellipsis{}),
                               std::array<long,3>{npol,nCV*nact[is],NMO});
-      auto T2d = nda::reshape(Twina, std::array<long,2>{nwalk*nel,nCV*nact[is]});
-      T2d() = ComplexType(0.0);
-      for(int ip=0; ip<npol; ip++)
-        nda::blas::gemm(ComplexType(1.0),G3d(all,ip,all),nda::transpose(L3d(ip,all,all)),
-                        ComplexType(1.0),T2d);
+      auto T2d = nda::reshape(Ts, nwalk*nel, nCV*nact[is]);
+      T2d() = 0.0;
+      for(int ip=0; ip<npol; ip++) {
+        nda::blas::gemm(1.0,G3d(all,ip,all),nda::transpose(L3d(ip,all,all)),1.0,T2d);
+      }
+      math::copy_unless_aliased(Ts, Twina);
 
       for(int iw=0; iw<nwalk; ++iw)
         for(int ia=0; ia<nel; ++ia) {
@@ -679,8 +747,9 @@ private:
     } else {
 
       auto Lna = Lnak(is)()(0,nda::ellipsis{});
-      auto G4d = nda::reshape(G2d, std::array<long,4>{nwalk,nel,npol,NMO});
-      nda::tensor::contract(ComplexType(1.0),G4d,"wipk",Lna,"pnak",ComplexType(0.0),Twina,"wina");
+      auto G4d = nda::reshape(Gs, nwalk, nel, npol, NMO);
+      nda::tensor::device::contract(1.0,G4d,"wipk",Lna,"pnak",0.0,Ts,"wina",Ts,tensor_props);
+      math::copy_unless_aliased(Ts, Twina);
 
       // E[w] = -0.5*scl* sum_abn Twanb * Twina
       nda::tensor::contract(ComplexType(-0.5*scl),Twina(all,all,all,range(nel)),"winj",

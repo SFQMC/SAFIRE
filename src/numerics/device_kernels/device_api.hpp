@@ -148,6 +148,13 @@ void log_determinant_from_getrf(view<std::complex<double> const, 3> a, view<int 
 void log_determinant_from_geqrf(view<std::complex<double> const, 3> a,
                                 view<std::complex<double>, 2> scl,
                                 view<std::complex<double>, 1> res);
+void add_trace_shift(double factor, view<std::complex<double>, 3> a);
+
+// batch_pointers.cu
+//
+// out[i] = base + i*stride, the pointer arrays the batched cuBLAS/cuSOLVER routines take. Built on
+// the device, so no blocking host-to-device copy has to wait for the queued work.
+void batch_pointers(std::complex<double>* base, long stride, long n, std::complex<double>** out);
 
 // complex_tools.cu
 template<int R>

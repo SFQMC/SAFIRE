@@ -107,6 +107,26 @@ struct log_determinant_from_geqrf_impl
   };
 };
 
+// a(b,i,i) += factor * sum_j Re a(b,j,j), one shift per matrix
+template<typename V>
+struct add_trace_shift_impl
+{
+  V a;
+  double factor;
+
+  __device__
+  void operator()(long b)
+  {
+    double trace = 0.0;
+    for(long i = 0; i != a.extent(1); ++i) {
+      trace += real(a(b,i,i));
+    }
+    for(long i = 0; i != a.extent(1); ++i) {
+      a(b,i,i) += factor * trace;
+    }
+  }
+};
+
 }
 
 }

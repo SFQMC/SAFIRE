@@ -39,6 +39,7 @@
 #include "mpi3/shared_communicator.hpp"
 #include "utilities/check.hpp"
 #include "numerics/device_kernels/cuda/probe.hpp"
+#include "nda/blas/interface/cublas_interface.hpp"
 
 
 namespace sfqmc {
@@ -98,8 +99,11 @@ void init()
   app_debug(3,"MPI world rank: {}, node rank: {}, cuda device number: {}",
 	    world.rank(),node.rank(),devn);
 
-  // explicit synchronization after every call is not useful
+  // explicit synchronization after every call is not useful. Host reads of device data go through
+  // blocking copies, and mpi_context_t synchronizes before handing device memory to MPI. cuSOLVER
+  // keeps its synchronization: nda reads info from managed memory right after each call.
   nda::tensor::device::set_synchronization(false);
+  nda::blas::device::set_synchronization(false);
 
   check_probe_kernel();
   
