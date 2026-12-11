@@ -96,7 +96,8 @@ Wavefunction<MEM>& construct_wavefunction(std::shared_ptr<utils::mpi_context_t<b
 /// Appends systems 1..M-1 of a correlated sampling stage to the stage's systems, which hold its own system 0
 /// (S. Chen, Y. Yang, M. A. Morales and S. Zhang, Phys. Rev. Research 5, 043169 (2023)). System m gets a copy of
 /// system 0's walker set, a propagator drawing from a field generator of its own with system 0's seed field_seed
-/// (identical auxiliary-field random numbers in every system), and estimators writing to Stage<stage_index>_cs<m>.
+/// (identical auxiliary-field random numbers in every system), and estimators writing to
+/// Stage<stage_index>/System<m>.
 /// It starts as after a reset (reset_correlated_systems), with its own initial Eshift. `propagators` must have room
 /// for all systems, because the estimators keep references to their propagators.
 template<MEMORY_SPACE MEM>
@@ -137,8 +138,8 @@ void add_correlated_systems(std::shared_ptr<utils::mpi_context_t<boost::mpi3::co
       stage_m.estimators.energy->wavefunction = wfn_name;
       stage_m.estimators.energy->hamiltonian  = ham_name;
     }
-    estimators.emplace_back(mpi, std::format("Stage{}_cs{}", stage_index, m), stage_m, wset_m, wfn_m, prop_m,
-                            wavefunction_for);
+    estimators.emplace_back(mpi, std::format("Stage{}", stage_index), stage_m, wset_m, wfn_m, prop_m,
+                            wavefunction_for, m);
     wavefunctions.push_back(&wfn_m);
   }
 
@@ -260,10 +261,9 @@ void execute_simulation(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commun
         find_block(params.propagators, propagator_name, "propagator"), mpi, wavefunction,
         std::make_shared<utils::RandomGenerator_t<MEM>>(field_seed), resolved(stage.timestep, "timestep")));
 
-    // a correlated sampling stage writes system m to Stage<N>_cs<m>, and this is its system 0
-    std::string const stage_group = stage.correlated_sampling ? std::format("Stage{}_cs0", stage_index)
-                                                              : std::format("Stage{}", stage_index);
-    estimators.emplace_back(mpi, stage_group, stage, walker_set, wavefunction, propagator, wavefunction_for);
+    // a correlated sampling stage writes system m to Stage<N>/System<m>, and this is its system 0
+    estimators.emplace_back(mpi, std::format("Stage{}", stage_index), stage, walker_set, wavefunction, propagator,
+                            wavefunction_for, stage.correlated_sampling ? std::optional<int>{0} : std::nullopt);
 
     std::vector<RealType> Eshifts{Eshift};
     if(stage.correlated_sampling) {

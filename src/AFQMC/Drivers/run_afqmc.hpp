@@ -44,7 +44,7 @@ namespace sfqmc::afqmc {
 /// population control is correlated_population_control (one comb on a reference weight, every walker of every
 /// system keeping its ratio to that weight), Eshift is relaxed per system, and with reset_interval > 0 the systems
 /// m >= 1 restart from the walkers of system 0 every reset_interval steps after equilibration. System m writes to
-/// the stage group `Stage<N>_cs<m>`.
+/// the group `Stage<N>/System<m>`.
 template<MEMORY_SPACE MEM>
 void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
                std::string const& output_name,

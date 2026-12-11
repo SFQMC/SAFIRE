@@ -89,9 +89,7 @@ UNCOMPARED_OBSERVABLES = {"Phase", "ProjectionTime", "EffectiveNumWalkers", "Tot
 # statistical or snapshot, records them. Drop a name here when the references are re-recorded
 IGNORED_OBSERVABLES = {"GrowthEnergy"}
 
-# AFQMC's own output, named after the stem of the input file write_input writes. One run writes
-# one file, with the observables of each execute block below a Stage<N> group of its own, and
-# those of system m of a correlated sampling stage below Stage<N>_cs<m> instead.
+# AFQMC's own output, named after the stem of the input file write_input writes.
 AFQMC_RESULTS = "afqmc.results.h5"
 
 

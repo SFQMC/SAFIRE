@@ -190,7 +190,7 @@ def build_systems() -> Dict[str, System]:
             ],
         ),
         # correlated sampling (Chen, Yang, Morales, Zhang, PRR 5, 043169 (2023)): U = 5.99 (system 0) and 6.01
-        # (system 1) propagated together, recorded as the observables of Stage0_cs0 and Stage0_cs1
+        # (system 1) propagated together, recorded as the observables of Stage0/System0 and Stage0/System1
         "hubbard_correlated": System(
             data_dir="square_4x4_hubbard_nup5_ndn5",
             hamiltonians={

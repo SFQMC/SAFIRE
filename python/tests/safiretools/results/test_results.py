@@ -37,22 +37,22 @@ def test_a_stage_can_be_named_by_index_or_by_group(results_file):
 
 @pytest.fixture
 def correlated_file(results_file):
-    """`results_file` followed by a correlated sampling stage of two systems, Stage2_cs0 and
-    Stage2_cs1, system m measuring an Energy of m in every bin."""
+    """`results_file` followed by a correlated sampling stage 2 of two systems, Stage2/System0
+    and Stage2/System1, system m measuring an Energy of m in every bin."""
     with h5.File(results_file, 'a') as f:
         for m in range(2):
-            f.create_dataset(f'Measurements/Stage2_cs{m}/Energy/bins', data=np.full(7, m))
+            f.create_dataset(f'Measurements/Stage2/System{m}/Energy/bins', data=np.full(7, m))
     return results_file
 
 
-def test_a_correlated_system_is_read_by_group(correlated_file):
-    assert np.array_equal(Results(correlated_file, stage='Stage2_cs1').timeseries('Energy'),
-                          np.ones(7))
+def test_a_correlated_system_is_read_below_its_stage(correlated_file):
+    assert np.array_equal(Results(correlated_file, stage=2).timeseries('System1/Energy'), np.ones(7))
 
 
-def test_a_correlated_last_stage_requires_a_stage_and_lists_them(correlated_file):
-    with pytest.raises(ValueError, match='is required.*Stage0, Stage1, Stage2_cs0, Stage2_cs1'):
-        Results(correlated_file)
+def test_a_correlated_last_stage_is_the_default(correlated_file):
+    results = Results(correlated_file)
+    assert results.stage == 'Stage2'
+    assert results.observable_names() == ['System0/Energy', 'System1/Energy']
 
 
 def test_a_stage_the_file_does_not_have_is_rejected(results_file):

@@ -14,6 +14,9 @@
 #pragma once
 
 #include "configuration.hpp"
+#include <ranges>
+#include <string>
+#include <string_view>
 #include <typeinfo>
 
 #include <hdf5.h>
@@ -150,6 +153,18 @@ inline h5::group h5_open_or_create(h5::group& group, std::string const& key) {
     return group.open_group(key);
   }
   return group.create_group(key);
+}
+
+/// The group at the '/'-separated `path` below `group`, created one component at a time, since H5Gcreate2 does not
+/// create intermediate groups. An empty path is `group` itself.
+inline h5::group h5_open_or_create_path(h5::group group, std::string_view path) {
+  if(path.empty()) {
+    return group;
+  }
+  for(auto const component : std::views::split(path, '/')) {
+    group = h5_open_or_create(group, std::string(component.begin(), component.end()));
+  }
+  return group;
 }
 
 } // namespace sfqmc::utils

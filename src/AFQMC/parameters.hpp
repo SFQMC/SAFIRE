@@ -276,8 +276,7 @@ enum class CSReferenceWeight {
 };
 SAFIRE_DEFINE_ENUM_NAMES(CSReferenceWeight, mean, max, rms);
 
-/// One additional system of a correlated sampling stage. The wavefunction has to have a name of
-/// its own, since a wavefunction is built for, and cached with, one hamiltonian.
+/// One additional system of a correlated sampling stage.
 struct CorrelatedSystemParameters {
   std::optional<utils::BlockRef<HamiltonianParameters>> hamiltonian{}; // required
   std::optional<utils::BlockRef<WavefunctionParameters>> wavefunction{}; // required
@@ -289,7 +288,7 @@ SAFIRE_DEFINE_PARAMETERS(CorrelatedSystemParameters, hamiltonian, wavefunction);
 /// field random numbers, and one population control decision, taken on a reference weight,
 /// is applied to all of them, each walker keeping its weight ratio to the reference weight
 /// (Chen et al., PRR 5, 043169 (2023), Eq. 7). The results of system m, the stage's own being
-/// system 0, go to the stage group Stage<N>_cs<m> of the results file.
+/// system 0, go to the group Stage<N>/System<m> of the results file.
 struct CorrelatedSamplingParameters {
   std::vector<CorrelatedSystemParameters> systems{};
   CSReferenceWeight reference_weight{CSReferenceWeight::mean};

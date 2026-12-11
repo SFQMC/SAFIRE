@@ -79,13 +79,22 @@ CorrelatedSamplingParameters identical_system(CSReferenceWeight reference, int r
       .reset_interval   = reset_interval};
 }
 
-nda::array<ComplexType, 1> energy_series(std::string const& results, std::string const& stage_group = "Stage0")
+nda::array<ComplexType, 1> energy_series(std::string const& results, std::string const& group = "Stage0")
 {
   h5::file file(results, 'r');
   h5::group root(file);
   nda::array<ComplexType, 1> bins;
-  h5::read(root, std::format("Measurements/{}/Energy/bins", stage_group), bins);
+  h5::read(root, std::format("Measurements/{}/Energy/bins", group), bins);
   return bins;
+}
+
+int reset_interval_attribute(std::string const& results)
+{
+  h5::file file(results, 'r');
+  h5::group root(file);
+  int reset_interval = -1;
+  h5::h5_read_attribute(root.open_group("Measurements").open_group("Stage0"), "reset_interval", reset_interval);
+  return reset_interval;
 }
 
 double max_abs_diff(nda::array<ComplexType, 1> const& a, nda::array<ComplexType, 1> const& b)
@@ -138,11 +147,12 @@ void check_identical_systems(std::shared_ptr<utils::mpi_context_t<boost::mpi3::c
     if(mpi->comm.root()) {
       INFO(c.name);
       auto const e_ref = energy_series(reference.output_name + ".results.h5");
-      auto const e0    = energy_series(params.output_name + ".results.h5", "Stage0_cs0");
-      auto const e1    = energy_series(params.output_name + ".results.h5", "Stage0_cs1");
+      auto const e0    = energy_series(params.output_name + ".results.h5", "Stage0/System0");
+      auto const e1    = energy_series(params.output_name + ".results.h5", "Stage0/System1");
       double const tol = 1e-10 * std::abs(e_ref(0));
       CHECK(max_abs_diff(e0, e1) < tol);
       CHECK(max_abs_diff(e0, e_ref) < tol);
+      CHECK(reset_interval_attribute(params.output_name + ".results.h5") == c.reset_interval);
     }
     mpi->comm.barrier();
   }

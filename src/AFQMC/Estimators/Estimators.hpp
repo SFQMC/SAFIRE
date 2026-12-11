@@ -20,6 +20,7 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -47,8 +48,10 @@ template<MEMORY_SPACE MEM>
 using WavefunctionLookup = std::function<Wavefunction<MEM>&(std::string const& wavefunction_name,
                                                             std::string const& hamiltonian_name)>;
 
-/// The estimators of one stage, which write their observables below `Measurements/<stage_group>` of the results file:
-/// `Stage<N>` for the N-th execute block, `Stage<N>_cs<m>` for system m of a correlated sampling stage.
+/// The estimators of one system of a stage, which write their observables below `Measurements/<stage_group>` of the
+/// results file, `Stage<N>` for the N-th execute block; system m of a correlated sampling stage writes them below
+/// `Measurements/<stage_group>/System<m>` instead, and its system 0 writes the stage's `reset_interval` as an
+/// attribute of the stage group.
 template<MEMORY_SPACE MEM>
 class Estimators {
 public:
@@ -58,9 +61,14 @@ public:
              WalkerSet<MEM>& wset,
              Wavefunction<MEM>& wfn0,
              Propagator<MEM>& prop,
-             WavefunctionLookup<MEM> const& wavefunction_for)
-      : measurements_{std::move(stage_group), exec.binsize} {
+             WavefunctionLookup<MEM> const& wavefunction_for,
+             std::optional<int> system = std::nullopt)
+      : measurements_{system ? std::format("{}/System{}", stage_group, *system) : stage_group, exec.binsize},
+        stage_group_{std::move(stage_group)} {
     app_log(1, section("Initializing Estimators"));
+    if(exec.correlated_sampling && system == 0) {
+      reset_interval_ = exec.correlated_sampling->reset_interval;
+    }
 
     auto estimator_wavefunction = [&](auto const& params) -> Wavefunction<MEM>& {
       return wavefunction_for(resolved(params.wavefunction, "wavefunction"),
@@ -135,12 +143,17 @@ public:
       }
       h5::group meas_group = utils::h5_open_or_create(root, "Measurements");
       measurements_.write(meas_group);
+      if(reset_interval_) {
+        h5::h5_write_attribute(utils::h5_open_or_create(meas_group, stage_group_), "reset_interval", *reset_interval_);
+      }
     }
 
     std::filesystem::rename(tmppath, path);
   }
 private:
   Measurements measurements_;
+  std::string stage_group_;
+  std::optional<int> reset_interval_;
   std::vector<std::unique_ptr<EstimatorBase<MEM>>> estimators_;
 };
 
