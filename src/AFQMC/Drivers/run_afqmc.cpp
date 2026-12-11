@@ -126,19 +126,23 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
 
   const double Eshift_relaxation_factor = resolved(exec.Eshift_relaxation_factor, "Eshift_relaxation_factor");
 
-  // wall clock, step and energy in three equal columns tiling the full rule width; correlated sampling appends
-  // E_m - E_0 of every further system and the correlation metric Q, averaged over the population controls since
-  // the last row
-  constexpr int log_col = default_banner_width / 3;
-  static_assert(3 * log_col == default_banner_width, "columns must tile the rule exactly");
-  int const log_width = (M + 2 + (cs ? 1 : 0)) * log_col;
+  struct LogColumns {
+    int clock, step, energy, difference, q;
+  };
+  // wall clock, step and energy in three equal columns tiling the full rule width
+  constexpr LogColumns plain_columns{.clock = 25, .step = 25, .energy = 25, .difference = 0, .q = 0};
+  constexpr LogColumns correlated_columns{.clock = 19, .step = 16, .energy = 11, .difference = 19, .q = 10};
 
-  std::string head = std::format("{:<{}}{:>{}}{:>{}}", "Wall clock", log_col, "Step", log_col, "Energy", log_col);
+  LogColumns const col = cs ? correlated_columns : plain_columns;
+  int const log_width  = col.clock + col.step + col.energy + (M - 1) * col.difference + col.q;
+
+  std::string head =
+      std::format("{:<{}}{:>{}}{:>{}}", "Wall clock", col.clock, "Step", col.step, "Energy", col.energy);
   for(int m = 1; m < M; ++m) {
-    head += std::format("{:>{}}", std::format("E[{}]-E[0]", m), log_col);
+    head += std::format("{:>{}}", std::format("E[{}]-E[0]", m), col.difference);
   }
   if(cs) {
-    head += std::format("{:>{}}", "Q", log_col);
+    head += std::format("{:>{}}", "Q", col.q);
   }
   app_log(2, hrule(log_width));
   app_log(2, "{}", head);
@@ -207,14 +211,14 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
 
       // app_log formats through spdlog's bundled fmt, which has no chrono formatter here,
       // so the timestamp is rendered by std::format and passed on as a string
-      std::string row = std::format("{:<{}}{:>{}}{:>{}}", std::format("{:%F %T}", now), log_col,
-                                    std::format("{:>{}}/{}", step + 1, step_format_width, steps), log_col,
-                                    std::format("{:#.15g}", e0), log_col);
+      std::string row = std::format("{:<{}}{:>{}}{:>{}}", std::format("{:%F %T}", now), col.clock,
+                                    std::format("{:>{}}/{}", step + 1, step_format_width, steps), col.step,
+                                    std::format("{:#.{}g}", e0, cs ? 5 : 15), col.energy);
       for(int m = 1; m < M; ++m) {
-        row += std::format("{:>{}}", std::format("{:#.10g}", propagators[m].growthEnergy() - e0), log_col);
+        row += std::format("{:>{}}", std::format("{:.10f}", propagators[m].growthEnergy() - e0), col.difference);
       }
       if(cs) {
-        row += std::format("{:>{}}", std::format("{:.5f}", qcount > 0 ? qsum / qcount : 0.0), log_col);
+        row += std::format("{:>{}}", std::format("{:.5f}", qcount > 0 ? qsum / qcount : 0.0), col.q);
         qsum   = 0.0;
         qcount = 0;
       }
