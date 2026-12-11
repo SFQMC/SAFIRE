@@ -40,7 +40,7 @@ namespace sfqmc::afqmc {
 ///
 /// Without `exec.correlated_sampling` there is a single system, the stage's own. With it, the further systems are
 /// projected together with system 0 (S. Chen, Y. Yang, M. A. Morales and S. Zhang, Phys. Rev. Research 5, 043169
-/// (2023)): every system draws identical auxiliary-field random numbers from a copy of the same generator, the
+/// (2023)): every system draws identical auxiliary-field random numbers from a generator of its own, seeded alike, the
 /// population control is correlated_population_control (one comb on a reference weight, every walker of every
 /// system keeping its ratio to that weight), Eshift is relaxed per system, and with reset_interval > 0 the systems
 /// m >= 1 restart from the walkers of system 0 every reset_interval steps after equilibration. System m writes to

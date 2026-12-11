@@ -256,7 +256,7 @@ An execute block represents one execution stage of an AFQMC calculation. It cont
 ``correlated_sampling``
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-Optional block inside an ``execute`` stage of the ground state driver, for CPU runs. It propagates the stage's own
+Optional block inside an ``execute`` stage of the ground state driver. It propagates the stage's own
 system (system 0: its ``hamiltonian`` and ``wavefunction``) together with further systems, with identical
 auxiliary-field random numbers and one shared branching and population control decision, so that energy differences
 between the systems have a much smaller statistical error than independent runs (S. Chen, Y. Yang, M. A. Morales and

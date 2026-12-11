@@ -105,16 +105,16 @@ double max_abs_diff(nda::array<ComplexType, 1> const& a, nda::array<ComplexType,
 /// standard run does; a reset recomputes system 1's overlaps and local energies. The results are
 /// compared to a relative 1e-10, not bitwise: every wavefunction instance chooses between the dense and the sparse
 /// evaluation of G_IJ by timing both (ModelHamOps runtime optimization), so two instances can round differently.
-TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampling]")
+template<MEMORY_SPACE MEM>
+void check_identical_systems(std::shared_ptr<utils::mpi_context_t<boost::mpi3::communicator>> mpi)
 {
-  auto& mpi       = utils::make_unit_test_mpi_context();
   int const nwalk = 16 * mpi->comm.size();
   utils::TemporaryDirectory tmpdir;
 
   AFQMCParameters reference = stage_params(nwalk, std::nullopt);
   reference.output_name     = (tmpdir / "cs_reference").string();
   resolve_defaults(reference, *mpi);
-  execute_simulation<HOST_MEMORY>(mpi, reference);
+  execute_simulation<MEM>(mpi, reference);
 
   struct Case
   {
@@ -133,7 +133,7 @@ TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampli
     AFQMCParameters params = stage_params(nwalk, identical_system(c.reference, c.reset_interval));
     params.output_name     = (tmpdir / std::format("cs_{}", c.name)).string();
     resolve_defaults(params, *mpi);
-    execute_simulation<HOST_MEMORY>(mpi, params);
+    execute_simulation<MEM>(mpi, params);
 
     if(mpi->comm.root()) {
       INFO(c.name);
@@ -146,6 +146,16 @@ TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampli
     }
     mpi->comm.barrier();
   }
+}
+
+TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampling]")
+{
+  auto& mpi = utils::make_unit_test_mpi_context();
+
+  check_identical_systems<HOST_MEMORY>(mpi);
+#if defined(ENABLE_DEVICE)
+  check_identical_systems<DEVICE_MEMORY>(mpi);
+#endif
 }
 
 TEST_CASE("correlated sampling: input checks", "[parameter_defaults][correlated_sampling]")
