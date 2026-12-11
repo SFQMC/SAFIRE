@@ -267,17 +267,14 @@ const T& resolved(const std::optional<T>& value, std::string_view name) {
 }
 
 /// Reference weight on which the shared branching decision of a correlated sampling stage is taken
-/// (Chen, Yang, Morales, Zhang, PRR 5, 043169 (2023), Eq. 6): the mean or the maximum of the
-/// walker's weights in all systems, each system normalized by its average weight, or the weight in
-/// the first system (the stage's own hamiltonian). For `first`, a walker whose weight in the first
-/// system is at most safe_threshold times that system's average weight but which carries weight in
-/// another system is not branched (Eq. 8); otherwise its weight in the other systems would be lost.
+/// (Chen, Yang, Morales, Zhang, PRR 5, 043169 (2023), Eq. 6): the mean, the root mean square or
+/// the maximum of the walker's weights in all systems, each system normalized by its average weight.
 enum class CSReferenceWeight {
   mean,
   max,
-  first,
+  rms,
 };
-SAFIRE_DEFINE_ENUM_NAMES(CSReferenceWeight, mean, max, first);
+SAFIRE_DEFINE_ENUM_NAMES(CSReferenceWeight, mean, max, rms);
 
 /// One additional system of a correlated sampling stage. The wavefunction has to have a name of
 /// its own, since a wavefunction is built for, and cached with, one hamiltonian.
@@ -300,10 +297,8 @@ struct CorrelatedSamplingParameters {
   // measurement) the systems m >= 1 restart from the walkers of system 0, reweighted to their own trial
   // wavefunctions. 0 = never.
   int reset_interval{0};
-  // reference_weight first: threshold w_th of Eq. 8, relative to the average weight of the first system
-  double safe_threshold{1e-3};
 };
-SAFIRE_DEFINE_PARAMETERS(CorrelatedSamplingParameters, systems, reference_weight, reset_interval, safe_threshold);
+SAFIRE_DEFINE_PARAMETERS(CorrelatedSamplingParameters, systems, reference_weight, reset_interval);
 
 struct ExecuteParameters {
   std::optional<utils::BlockRef<WalkerSetParameters>> walker_set{};

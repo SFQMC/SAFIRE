@@ -126,9 +126,8 @@ system 0, and relaxes to its ground-state value within an imaginary time of orde
 discarded in the analysis. Late in a window the weights of the two systems drift apart, and occasionally a window loses
 its correlation altogether, so we reset every $\tau = 4.4$.
 
-The shared branching decision is taken on a reference weight. The two systems here differ only by $\delta U = 0.01$, so
-we branch on the weights of system 0 (`"first"`); for systems that differ appreciably, `"mean"` keeps both populations
-balanced.
+The shared branching decision is taken on a reference weight: here the mean of the walker's weights in the two
+systems, each normalized by its average weight (`"mean"`), which keeps both populations balanced.
 
 ```{code-cell} ipython3
 from safiretools import write_jobfile
@@ -156,7 +155,7 @@ write_jobfile(
             "hamiltonian": {"name": "ham_lo", "filename": ham_lo},
             **common,
             "correlated_sampling": {
-                "reference_weight": "first",
+                "reference_weight": "mean",
                 "reset_interval": reset_interval,
                 "systems": [
                     {
@@ -258,9 +257,8 @@ walkers, and longer or more reset windows, reduce it further.
 ## For Further Thinking
 
 * Repeat the calculation with `dU = 1e-5` or `dU = 0.5`. How do the error and the finite-difference bias change?
-* Change `reference_weight` to `"mean"` or `"max"`, or make the two systems more different (larger `dU`). With `"first"`
-  only system 0's weights steer the branching; how do the correlation metric $Q$ in the log and the error of the
-  energy difference change?
+* Change `reference_weight` to `"rms"` or `"max"`, or make the two systems more different (larger `dU`). How do the
+  correlation metric $Q$ in the log and the error of the energy difference change?
 * Skip the rotation of the trial into the $x$-$y$ plane. How do the relaxation after a reset and the error change?
 * How long after a reset does the energy difference take to relax, and how does that depend on $U_\text{eff}$ of the
   trial?

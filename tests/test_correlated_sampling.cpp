@@ -101,8 +101,8 @@ double max_abs_diff(nda::array<ComplexType, 1> const& a, nda::array<ComplexType,
 } // namespace
 
 /// Two identical systems: correlated sampling must propagate them identically. Both systems run the same arithmetic on
-/// the same numbers, and with first system 0 branches on its own weights alone, as the standard run does; mean and max
-/// normalize the weights per system, and a reset recomputes system 1's overlaps and local energies. The results are
+/// the same numbers, and every reference weight is then a walker's own normalized weight, so the systems branch as the
+/// standard run does; a reset recomputes system 1's overlaps and local energies. The results are
 /// compared to a relative 1e-10, not bitwise: every wavefunction instance chooses between the dense and the sparse
 /// evaluation of G_IJ by timing both (ModelHamOps runtime optimization), so two instances can round differently.
 TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampling]")
@@ -123,10 +123,9 @@ TEST_CASE("correlated sampling: identical systems", "[execute][correlated_sampli
     int reset_interval;
   };
   std::vector<Case> const cases{
-      {"first_no_reset", CSReferenceWeight::first, 0},
-      {"first_reset", CSReferenceWeight::first, 10},
       {"mean_no_reset", CSReferenceWeight::mean, 0},
       {"mean_reset", CSReferenceWeight::mean, 10},
+      {"rms_reset", CSReferenceWeight::rms, 10},
       {"max_reset", CSReferenceWeight::max, 10},
   };
 
@@ -156,7 +155,7 @@ TEST_CASE("correlated sampling: input checks", "[parameter_defaults][correlated_
 
   SECTION("valid input resolves")
   {
-    AFQMCParameters params = stage_params(nwalk, identical_system(CSReferenceWeight::first, 10));
+    AFQMCParameters params = stage_params(nwalk, identical_system(CSReferenceWeight::mean, 10));
     CHECK_NOTHROW(resolve_defaults(params, *mpi));
   }
 
@@ -168,14 +167,14 @@ TEST_CASE("correlated sampling: input checks", "[parameter_defaults][correlated_
 
   SECTION("no bin may contain a reset: equilibration_steps a multiple of measure_interval")
   {
-    AFQMCParameters params             = stage_params(nwalk, identical_system(CSReferenceWeight::first, 10));
+    AFQMCParameters params             = stage_params(nwalk, identical_system(CSReferenceWeight::mean, 10));
     params.execute[0].measure_interval = 4;
     CHECK_THROWS_AS(resolve_defaults(params, *mpi), AppAbortException);
   }
 
   SECTION("no bin may contain a reset: reset_interval a multiple of measure_interval x binsize")
   {
-    AFQMCParameters params    = stage_params(nwalk, identical_system(CSReferenceWeight::first, 10));
+    AFQMCParameters params    = stage_params(nwalk, identical_system(CSReferenceWeight::mean, 10));
     params.execute[0].binsize = 3;
     CHECK_THROWS_AS(resolve_defaults(params, *mpi), AppAbortException);
   }
@@ -189,7 +188,7 @@ TEST_CASE("correlated sampling: input checks", "[parameter_defaults][correlated_
 
   SECTION("every system needs a wavefunction of its own name")
   {
-    AFQMCParameters params = stage_params(nwalk, identical_system(CSReferenceWeight::first, 10));
+    AFQMCParameters params = stage_params(nwalk, identical_system(CSReferenceWeight::mean, 10));
     params.execute[0].correlated_sampling->systems[0].wavefunction = std::string{"wfn"};
     CHECK_THROWS_AS(resolve_defaults(params, *mpi), AppAbortException);
   }
@@ -236,11 +235,11 @@ double nearest_ratio(ComplexType ratio, int nglobal, double scale)
 
 } // namespace
 
-/// Eq. 7 with weights that differ between the systems: every copy keeps its parent's ratio w1/w0 (first) or that
-/// ratio times a_0/a_1 (mean, max), and with first every ordinary copy has |w0| = 1. Eq. 8: the walker with weight
-/// only in system 1 survives exactly once, with w1 = 1.5 / w_safe; the walker without weight is removed; the walker
-/// small in both systems is an ordinary comb candidate (not kept out of the comb). Eq. 9: the returned Q, computed by
-/// hand from the weights before the comb, and Q = 0 for identical weights.
+/// Eq. 7 with weights that differ between the systems: every copy keeps its parent's ratio w1/w0 times a_0/a_1. Every
+/// copy of the walker with weight only in system 1 carries w1 = x_1 / w~ for its normalized weight x_1 = 1.5 / a_1,
+/// that is 2 (mean), sqrt(2) (rms) or 1 (max); the walker without weight is removed, and the walker small in both
+/// systems is not copied. Eq. 9: correlation_metric on the weights before the comb against Q computed by hand, and
+/// Q = 0 for identical weights.
 TEST_CASE("correlated sampling: population control keeps the weight ratios", "[correlated_sampling]")
 {
   auto& mpi         = utils::make_unit_test_mpi_context();
@@ -255,7 +254,7 @@ TEST_CASE("correlated sampling: population control keeps the weight ratios", "[c
   auto wfn = Wavefunction<HOST_MEMORY>::from_params(mpi, wfn_params, type, false, ham, nwalk);
   auto rng = std::make_shared<utils::RandomGenerator_t<>>(11);
 
-  for(CSReferenceWeight reference: {CSReferenceWeight::first, CSReferenceWeight::mean, CSReferenceWeight::max}) {
+  for(CSReferenceWeight reference: {CSReferenceWeight::mean, CSReferenceWeight::rms, CSReferenceWeight::max}) {
     INFO(nlohmann::json(reference).get<std::string>());
     std::vector<WalkerSet<HOST_MEMORY>> wsets;
     wsets.emplace_back(mpi, rng, wlk_params, wfn.initial_guess(), nwalk);
@@ -266,21 +265,13 @@ TEST_CASE("correlated sampling: population control keeps the weight ratios", "[c
     wset0.setProperty(WEIGHT, w.w0);
     wset1.setProperty(WEIGHT, w.w1);
 
-    // averages a_m and, for first, w_safe = (sum of the reference weights of the walkers in the comb) / (N - 1)
+    // averages a_m
     double a[2] = {0.0, 0.0};
     for(int i = 0; i < nwalk; ++i) {
       a[0] += std::abs(w.w0(i)), a[1] += std::abs(w.w1(i));
     }
     mpi->comm.all_reduce_in_place_n(a, 2, std::plus<>{});
     a[0] /= w.nglobal, a[1] /= w.nglobal;
-    double comb_sum = 0.0;
-    for(int i = 0; i < nwalk; ++i) {
-      bool const special = (rank == 0 && i < 3);
-      comb_sum += special ? 0.0 : std::abs(w.w0(i));
-    }
-    mpi->comm.all_reduce_in_place_n(&comb_sum, 1, std::plus<>{});
-    comb_sum += a[0] * std::max(1e-9 / a[0], 1e-9 / a[1]); // the walker small in both systems
-    double const wsafe = comb_sum / (w.nglobal - 1);
 
     // Eq. 9 on the normalized weights x_m = |w_m| / a_m: Q = (1/N) sum_n sqrt(2 (x_0^2 + x_1^2) / (x_0 + x_1)^2 - 1)
     double q_expected = 0.0;
@@ -293,42 +284,35 @@ TEST_CASE("correlated sampling: population control keeps the weight ratios", "[c
     mpi->comm.all_reduce_in_place_n(&q_expected, 1, std::plus<>{});
     q_expected /= w.nglobal;
 
-    CorrelatedSamplingParameters params{.reference_weight = reference, .safe_threshold = 1e-3};
-    RealType const q = correlated_population_control(*mpi, *rng, wsets, params);
-    CHECK(std::abs(q - q_expected) < 1e-12 * q_expected);
+    CorrelatedSamplingParameters params{.reference_weight = reference};
+    CHECK(std::abs(correlation_metric(*mpi, wsets) - q_expected) < 1e-12 * q_expected);
+    correlated_population_control(*mpi, *rng, wsets, params);
     REQUIRE(wset0.size() == nwalk);
     REQUIRE(wset1.size() == nwalk);
 
     nda::vector<ComplexType> v0(nwalk), v1(nwalk);
     wset0.getProperty(WEIGHT, v0);
     wset1.getProperty(WEIGHT, v1);
-    int only_in_1 = 0, none = 0, small = 0;
-    double scale = (reference == CSReferenceWeight::first) ? 1.0 : a[0] / a[1];
+    double const only_in_1_weight = reference == CSReferenceWeight::mean ? 2.0
+                                    : reference == CSReferenceWeight::rms ? std::sqrt(2.0)
+                                                                          : 1.0;
+    int none = 0, small = 0;
+    double const scale = a[0] / a[1];
     for(int i = 0; i < nwalk; ++i) {
       if(v0(i) == 0.0) {
         none += (v1(i) == 0.0);
         if(v1(i) != 0.0) {
-          ++only_in_1;
-          if(reference == CSReferenceWeight::first) {
-            CHECK(std::abs(v1(i) - 1.5 / wsafe) < 1e-12 * 1.5 / wsafe);
-          }
+          CHECK(std::abs(v1(i) - only_in_1_weight) < 1e-12 * only_in_1_weight);
         }
         continue;
       }
       small += (std::abs(v0(i)) < 1e-6);
-      if(reference == CSReferenceWeight::first) {
-        CHECK(std::abs(std::abs(v0(i)) - 1.0) < 1e-12);
-      }
       CHECK(nearest_ratio(v1(i) / v0(i), w.nglobal, scale) < 1e-10 * scale);
     }
-    none      = mpi->comm.all_reduce_value(none);
-    only_in_1 = mpi->comm.all_reduce_value(only_in_1);
-    small     = mpi->comm.all_reduce_value(small);
+    none  = mpi->comm.all_reduce_value(none);
+    small = mpi->comm.all_reduce_value(small);
     CHECK(none == 0);
     CHECK(small == 0);
-    if(reference == CSReferenceWeight::first) {
-      CHECK(only_in_1 == 1);
-    }
   }
 
   // identical weights in both systems: Q = 0
@@ -339,8 +323,7 @@ TEST_CASE("correlated sampling: population control keeps the weight ratios", "[c
     auto const w = ratio_weights(rank, nranks, nwalk);
     wsets[0].setProperty(WEIGHT, w.w0);
     wsets[1].setProperty(WEIGHT, w.w0);
-    CorrelatedSamplingParameters params{.reference_weight = CSReferenceWeight::mean};
-    CHECK(correlated_population_control(*mpi, *rng, wsets, params) == 0.0);
+    CHECK(correlation_metric(*mpi, wsets) == 0.0);
   }
 }
 

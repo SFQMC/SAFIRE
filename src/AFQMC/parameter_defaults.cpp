@@ -371,8 +371,6 @@ void resolve_defaults(AFQMCParameters& params, utils::mpi_context_t<mpi3::commun
                  "\"correlated_sampling\" is only available with the ground state driver \"afqmc\".");
     utils::check(exec.correlated_sampling->reset_interval >= 0,
                  "\"correlated_sampling\": \"reset_interval\" has to be >= 0 (0 = no resets).");
-    utils::check(exec.correlated_sampling->safe_threshold >= 0.0 && exec.correlated_sampling->safe_threshold < 1.0,
-                 "\"correlated_sampling\": \"safe_threshold\" has to be in [0, 1) (relative to the average weight).");
     utils::check(!exec.correlated_sampling->systems.empty(),
                  "\"correlated_sampling\" lists no \"systems\": there is nothing to correlate the stage with.");
     for(auto& system : exec.correlated_sampling->systems) {

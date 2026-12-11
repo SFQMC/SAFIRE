@@ -268,7 +268,7 @@ so a stage with M systems costs about M times a single run.
 
 .. code-block:: json
 
-   "correlated_sampling": {"reference_weight": "first",
+   "correlated_sampling": {"reference_weight": "mean",
                            "reset_interval": 500,
                            "systems": [{"hamiltonian": {"name": "ham_hi", "filename": "ham_hi.h5"},
                                         "wavefunction": {"name": "trial_hi", "filename": "trial.h5"}}]}
@@ -285,13 +285,8 @@ so a stage with M systems costs about M times a single run.
        may read the same file as system 0's). The walker set must be initialized from system 0's wavefunction.
    * - **reference_weight**
      - mean
-     - Weight on which the shared branching decision is taken (Eq. 6): ``mean`` or ``max`` of the walker's weights
-       in all systems, each system normalized by its average weight, or ``first``, the weight in system 0. With
-       ``first``, a walker whose weight in system 0 is at most ``safe_threshold`` times that system's average weight
-       but which carries weight in another system keeps exactly one copy (Eq. 8), so that no system loses weight.
-       With ``first`` only system 0's weights steer the branching: for systems that differ appreciably, the weights
-       of the other systems spread and their effective population drops, which makes their estimates noisy and, at
-       finite population, biased. ``mean`` and ``max`` keep all systems balanced.
+     - Weight on which the shared branching decision is taken (Eq. 6): the ``mean``, the root mean square (``rms``)
+       or the ``max`` of the walker's weights in all systems, each system normalized by its average weight.
    * - **reset_interval**
      - 0
      - Steps between resets after equilibration: the systems 1..M-1 restart from the walkers of system 0, reweighted
@@ -300,9 +295,6 @@ so a stage with M systems costs about M times a single run.
        re-equilibration time after each reset, and averages over the reset windows. ``reset_interval`` has to be a
        multiple of ``measure_interval`` x ``binsize``, and ``equilibration_steps`` a multiple of ``measure_interval``,
        so that no bin of the energy series contains a reset.
-   * - **safe_threshold**
-     - 1e-3
-     - ``first``: weight threshold w_th of Eq. 8, relative to the average weight of system 0.
 
 The systems are correlated through shared random numbers, each system applying its own force bias. With continuous
 Hubbard-Stratonovich fields the propagated fields then differ by an amount proportional to the difference of the
