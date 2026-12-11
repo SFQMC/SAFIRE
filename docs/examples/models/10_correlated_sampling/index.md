@@ -89,35 +89,40 @@ from safiretools import Wavefunction
 
 hf_settings = dict(
     steps=2000,
-    opt_method="lbfgs",
     ansatz="SD_ROT",
     nelec=nelec,
     batch_size=8,
     seed=1,
-    noncollinear=True,
+    noncollinear=False,
 )
 hf = solve_hf(hamiltonian=AutoHFHamiltonian(hubbard(1.5)), settings=hf_settings)
-orbitals = np.asarray(hf[0]["orbitals"][0]).reshape(2, N, -1)   # (spin, site, electron)
+orbitals = hf[0]["orbitals"]   # [(N, Nup), (N, Ndown)]
+```
+
+```{code-cell} ipython3
+ghf_orbitals = np.block([
+    [orbitals[0], np.zeros_like(orbitals[1])],
+    [np.zeros_like(orbitals[0]), orbitals[1]]]).reshape(2, N, -1)
+
+rotated_orbitals = np.einsum("st,tin->sin", 1/2**0.5*np.array([[1,-1],[1,1]]), ghf_orbitals)
 
 def moments(orb):
     """Local moments (m_x, m_y, m_z) of a determinant with spin-orbitals orb[spin, site, electron]."""
+      
     q, _ = np.linalg.qr(orb.reshape(2 * N, -1))
-    P = (q @ q.conj().T).reshape(2, N, 2, N)       # P[s, i, t, j] = <c^+_{jt} c_{is}>
-    up, dn, ud = np.diagonal(P[0, :, 0]).real, np.diagonal(P[1, :, 1]).real, np.diagonal(P[0, :, 1])
+    G = (q @ q.conj().T).reshape(2, N, 2, N) # 1rdm
+    up, dn, ud = np.diagonal(G[0, :, 0]).real, np.diagonal(G[1, :, 1]).real, np.diagonal(G[0, :, 1])
     return np.stack([ud.real, -ud.imag, 0.5 * (up - dn)], axis=1)
 
-print("moments along z before the rotation:", np.abs(moments(orbitals)[:, 2]).mean())
-# rotate every spin by 90 degrees about y: moments along z turn into moments along x
-R = np.array([[1.0, -1.0], [1.0, 1.0]]) / np.sqrt(2.0)
-orbitals = np.einsum("st,tie->sie", R, orbitals)
-print("moments along z after the rotation: ", np.abs(moments(orbitals)[:, 2]).mean())
-trial = Wavefunction.from_single_determinant(orbitals)
+print("moments along z before the rotation:", np.abs(moments(ghf_orbitals)[:, 2]).mean())
+print("moments along z after the rotation: ", np.abs(moments(rotated_orbitals)[:, 2]).mean())
+trial = Wavefunction.from_single_determinant(rotated_orbitals)
 ```
 
 ## Correlated Sampling Input
 
 The stage's own Hamiltonian and wavefunction are system 0 ($U - \delta U$); the `correlated_sampling` block adds system
-1 ($U + \delta U$). Every system needs a wavefunction block of its own name, even when it reads the same trial.
+1 ($U + \delta U$). Both systems use the same trial wavefunction.
 
 The calculation follows the dynamic scheme of Ref. [1] (Fig. 4). The correlation between the systems decays during the
 random walk, so every `reset_interval` steps after equilibration system 1 restarts from the walkers of system 0. After
@@ -150,19 +155,21 @@ write_jobfile(
     "afqmc_cs.json",
     {
         "seed": 42,
+        "wavefunctions": {"name": "trial", "filename": trial},
+        "hamiltonians": [
+            {"name": "ham_lo", "filename": ham_lo},
+            {"name": "ham_hi", "filename": ham_hi},
+        ],
         "execute": {
-            "wavefunction": {"name": "trial_lo", "filename": trial},
-            "hamiltonian": {"name": "ham_lo", "filename": ham_lo},
+            "wavefunction": "trial",
+            "hamiltonian": "ham_lo",
             **common,
             "correlated_sampling": {
-                "reference_weight": "mean",
                 "reset_interval": reset_interval,
-                "systems": [
-                    {
-                        "hamiltonian": {"name": "ham_hi", "filename": ham_hi},
-                        "wavefunction": {"name": "trial_hi", "filename": trial},
-                    }
-                ],
+                "systems": [{
+                        "hamiltonian": "ham_hi",
+                        "wavefunction": "trial",
+                }],
             },
         },
     },
@@ -177,7 +184,7 @@ write_jobfile(
 
 The log shows the energy of system 0, the difference $E_1 - E_0$, and the correlation metric $Q$ of Ref. [1] (Eq. 9),
 which is zero while the two systems carry identical walker weights and grows as they drift apart. Both systems write to
-`afqmc_cs.results.h5`: system 0 to the stage `Stage0_cs0`, system 1 to `Stage0_cs1`.
+`afqmc_cs.results.h5`, below `System0` and `System1` of the stage.
 
 ## Analysis
 
@@ -188,9 +195,9 @@ equal imaginary time since the reset.
 ```{code-cell} ipython3
 from safiretools import Results
 
-results = Results("afqmc_cs.results.h5", stage="") # stage="" reads all stages at once with prefix
-E_lo = results.timeseries("Stage0_cs0/Energy").real
-E_hi = results.timeseries("Stage0_cs1/Energy").real
+results = Results("afqmc_cs.results.h5")
+E_lo = results.timeseries("System0/Energy").real
+E_hi = results.timeseries("System1/Energy").real
 D_steps = (E_hi - E_lo) / (2 * dU)
 
 windows = D_steps[: n_windows * reset_interval].reshape(n_windows, reset_interval)[1:]
