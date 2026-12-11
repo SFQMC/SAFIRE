@@ -195,13 +195,6 @@ TEST_CASE("correlated sampling: input checks", "[parameter_defaults][correlated_
     params.execute[0].estimators.mixed = MixedEstimatorParameters{};
     CHECK_THROWS_AS(resolve_defaults(params, *mpi), AppAbortException);
   }
-
-  SECTION("every system needs a wavefunction of its own name")
-  {
-    AFQMCParameters params = stage_params(nwalk, identical_system(CSReferenceWeight::mean, 10));
-    params.execute[0].correlated_sampling->systems[0].wavefunction = std::string{"wfn"};
-    CHECK_THROWS_AS(resolve_defaults(params, *mpi), AppAbortException);
-  }
 }
 
 

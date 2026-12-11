@@ -451,9 +451,6 @@ void resolve_defaults(AFQMCParameters& params, utils::mpi_context_t<mpi3::commun
     });
 
     if(exec.correlated_sampling) {
-      // a wavefunction is built for, and cached with, the first hamiltonian it is used with, so
-      // every system needs a wavefunction of its own
-      std::set<std::string> cs_wavefunctions{block_name(exec.wavefunction, "wavefunction")};
       utils::check(!exec.estimators.backprop && !exec.estimators.time_evolved_bp && !exec.estimators.mixed,
                    "A \"correlated_sampling\" stage measures the energy only; run back propagation and mixed "
                    "estimators in a separate stage.");
@@ -469,9 +466,6 @@ void resolve_defaults(AFQMCParameters& params, utils::mpi_context_t<mpi3::commun
       for(const auto& system : exec.correlated_sampling->systems) {
         const std::string& wfn_name = block_name(system.wavefunction, "wavefunction");
         const std::string& ham_name = block_name(system.hamiltonian, "hamiltonian");
-        utils::check(cs_wavefunctions.insert(wfn_name).second,
-                     "The wavefunction \"{}\" is used by more than one system of a \"correlated_sampling\" stage. "
-                     "Give every system a wavefunction of its own (it may read the same file).", wfn_name);
         utils::check(hamiltonian_type(ham_name) == htype,
                      "The hamiltonian \"{}\" of a correlated system is of another type than the stage's.", ham_name);
         apply_defaults(find_block(params.wavefunctions, wfn_name, "wavefunction"), htype);

@@ -54,27 +54,29 @@ void print_initial_energy(WlkSet& wset) {
   app_log(1, "  - Exchange energy : {:f}", wset[0].get_property(EXX_));
 }
 
-/// The wavefunction named `wavefunction_name`, built on first use and cached afterwards, so that
-/// a later stage or an estimator naming the same wavefunction shares this one.
+/// The wavefunction named `wavefunction_name` with the hamiltonian `hamiltonian_name`, built on first use and cached
+/// afterwards, so that a later stage, an estimator or a correlated system naming the same pair shares this one. A
+/// wavefunction keeps the integrals it needs from its hamiltonian, so one used with two hamiltonians is built twice.
 ///
 /// The hamiltonian is only needed to build a wavefunction, so it is built here and released again
 /// as soon as the wavefunction has taken what it needs from it.
 template<MEMORY_SPACE MEM>
 Wavefunction<MEM>& construct_wavefunction(std::shared_ptr<utils::mpi_context_t<boost::mpi3::communicator>> mpi,
-                                          std::map<std::string, Wavefunction<MEM>>& wavefunctions,
+                                          std::map<std::pair<std::string, std::string>, Wavefunction<MEM>>& wavefunctions,
                                           AFQMCParameters const& params,
                                           std::string const& wavefunction_name,
                                           std::string const& hamiltonian_name,
                                           WALKER_TYPES walker_type,
                                           bool finiteT,
                                           int nwalkers) {
-  auto entry = wavefunctions.find(wavefunction_name);
+  auto const key = std::pair{wavefunction_name, hamiltonian_name};
+  auto entry     = wavefunctions.find(key);
   if(entry == wavefunctions.end()) {
     Hamiltonian hamiltonian =
         Hamiltonian::from_params(mpi, find_block(params.hamiltonians, hamiltonian_name, "hamiltonian"));
 
     entry = wavefunctions
-                .emplace(wavefunction_name,
+                .emplace(key,
                          Wavefunction<MEM>::from_params(
                              mpi, find_block(params.wavefunctions, wavefunction_name, "wavefunction"),
                              walker_type, finiteT, hamiltonian, nwalkers))
@@ -168,7 +170,7 @@ void execute_simulation(std::shared_ptr<utils::mpi_context_t<boost::mpi3::commun
   bool const finiteT = params.driver == DriverType::ftafqmc;
 
   std::map<std::string, WalkerSet<MEM>> walker_sets;
-  std::map<std::string, Wavefunction<MEM>> wavefunctions;
+  std::map<std::pair<std::string, std::string>, Wavefunction<MEM>> wavefunctions;
 
   // the walkers draw from stream 0 of the seed and the auxiliary fields of stage N from stream 1 + N, so that the
   // run is reproducible and the sequences are independent

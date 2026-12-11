@@ -281,8 +281,8 @@ so a stage with M systems costs about M times a single run.
      - Description
    * - **systems**
      - *required*
-     - List of further systems, each with a ``hamiltonian`` and a ``wavefunction`` of its own name (the wavefunction
-       may read the same file as system 0's). The walker set must be initialized from system 0's wavefunction.
+     - List of further systems, each with a ``hamiltonian`` and a ``wavefunction``, which may be system 0's. The walker
+       set must be initialized from system 0's wavefunction.
    * - **reference_weight**
      - mean
      - Weight on which the shared branching decision is taken (Eq. 6): the ``mean``, the root mean square (``rms``)
