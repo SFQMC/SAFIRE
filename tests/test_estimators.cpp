@@ -395,7 +395,7 @@ void estimators_all_observables(std::shared_ptr<utils::mpi_context_t<boost::mpi3
 
     auto wset = WalkerSet<MEM>(mpi, rng, wlk_params, initial_guess, nwalk);
     Estimators<MEM> estimators{
-      mpi, 0, exec, wset, wfn, prop,
+      mpi, "Stage0", exec, wset, wfn, prop,
       [&](std::string const&, std::string const&) -> Wavefunction<MEM>& { return wfn; }};
     // the PairCorr constructor was the last read of the temporary directory on every rank but
     // root, which is the one that deletes it
@@ -445,7 +445,7 @@ void estimators_all_observables(std::shared_ptr<utils::mpi_context_t<boost::mpi3
 
     auto wset = WalkerSet<MEM>(mpi, rng, wlk_params, initial_guess, nwalk);
     Estimators<MEM> estimators{
-      mpi, 0, exec, wset, wfn, prop,
+      mpi, "Stage0", exec, wset, wfn, prop,
       [&](std::string const&, std::string const&) -> Wavefunction<MEM>& { return wfn; }};
     mpi->comm.barrier();
 
@@ -532,7 +532,7 @@ void estimators_local_energy_matches_recomputation(
       .num_walkers = nwalk * mpi->comm.size()};
 
   Estimators<MEM> estimators{
-      mpi, 0, exec, wset, wfn, prop,
+      mpi, "Stage0", exec, wset, wfn, prop,
       [&](std::string const&, std::string const&) -> Wavefunction<MEM>& { return wfn; }};
   constexpr long step = 3;
   estimators.measure(*mpi, step, wset);
@@ -811,7 +811,7 @@ void estimators_bp_matches_mixed_across_population_control(
       .num_walkers = nwalk * mpi->comm.size()};
 
   Estimators<MEM> estimators{
-      mpi, 0, exec, wset, wfn, flat,
+      mpi, "Stage0", exec, wset, wfn, flat,
       [&](std::string const&, std::string const&) -> Wavefunction<MEM>& { return wfn; }};
 
   // the anchor the constructor took sits before step 0, so the windows close at steps 2, 5

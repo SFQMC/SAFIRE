@@ -35,6 +35,26 @@ def test_a_stage_can_be_named_by_index_or_by_group(results_file):
     assert Results(results_file, stage='Stage0').stage == 'Stage0'
 
 
+@pytest.fixture
+def correlated_file(results_file):
+    """`results_file` followed by a correlated sampling stage 2 of two systems, Stage2/System0
+    and Stage2/System1, system m measuring an Energy of m in every bin."""
+    with h5.File(results_file, 'a') as f:
+        for m in range(2):
+            f.create_dataset(f'Measurements/Stage2/System{m}/Energy/bins', data=np.full(7, m))
+    return results_file
+
+
+def test_a_correlated_system_is_read_below_its_stage(correlated_file):
+    assert np.array_equal(Results(correlated_file, stage=2).timeseries('System1/Energy'), np.ones(7))
+
+
+def test_a_correlated_last_stage_is_the_default(correlated_file):
+    results = Results(correlated_file)
+    assert results.stage == 'Stage2'
+    assert results.observable_names() == ['System0/Energy', 'System1/Energy']
+
+
 def test_a_stage_the_file_does_not_have_is_rejected(results_file):
     with pytest.raises(ValueError, match='no Stage7'):
         Results(results_file, stage=7)

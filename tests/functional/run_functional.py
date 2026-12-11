@@ -89,8 +89,7 @@ UNCOMPARED_OBSERVABLES = {"Phase", "ProjectionTime", "EffectiveNumWalkers", "Tot
 # statistical or snapshot, records them. Drop a name here when the references are re-recorded
 IGNORED_OBSERVABLES = {"GrowthEnergy"}
 
-# AFQMC's own output, named after the stem of the input file write_input writes. One run writes
-# one file, with the observables of each execute block below a Stage<N> group of its own.
+# AFQMC's own output, named after the stem of the input file write_input writes.
 AFQMC_RESULTS = "afqmc.results.h5"
 
 
@@ -200,7 +199,9 @@ def resolve_observable_inputs(observables: dict, inputs_dir: Path) -> dict:
 
 def write_input(path: Path, hamil_file: Path, wfn_file: Path, walker: SpinSymm,
                 num_walkers: int, timestep: float, observables: dict,
-                snapshot: bool):
+                snapshot: bool, correlated: Optional[dict] = None):
+    """`correlated`, if given: correlated sampling with a second system, {"hamiltonian": <file>,
+    "reference_weight": ..., "reset_interval": ...}; the second system reads the same wavefunction file."""
     steps = 12000
     if observables: # backprop needs more samples
         steps *= 4
@@ -239,6 +240,17 @@ def write_input(path: Path, hamil_file: Path, wfn_file: Path, walker: SpinSymm,
                 "propagation_steps": [propagation_steps],
                 **observables,
             },
+        }
+    if correlated:
+        # every system of a correlated sampling stage needs blocks of its own name
+        execute["wavefunction"] = {"name": "trial0", "filename": str(wfn_file)}
+        execute["hamiltonian"] = {"name": "ham0", "filename": str(hamil_file)}
+        execute["correlated_sampling"] = {
+            "reference_weight": correlated["reference_weight"],
+            # a snapshot is short; reset within it so that the reset is covered too
+            "reset_interval": 10 if snapshot else correlated["reset_interval"],
+            "systems": [{"hamiltonian": {"name": "ham1", "filename": str(correlated["hamiltonian"])},
+                         "wavefunction": {"name": "trial1", "filename": str(wfn_file)}}],
         }
     execute["population_control_interval"] = population_control_interval
     execute["measure_interval"] = measure_interval
@@ -646,6 +658,10 @@ def run_case(case: Case, test_type: TestType, out_root: Path, mpiexec: str,
     if snapshot:
         total_walkers = 50
 
+    correlated = case.runparams.get("correlated_sampling")
+    if correlated:
+        correlated = {**correlated, "hamiltonian": INPUTS_ROOT / case.data_dir / correlated["hamiltonian"]}
+
     input_file = out_dir / "afqmc.json"
     write_input(
         input_file, hamil_file, wfn_file, case.walker,
@@ -653,6 +669,7 @@ def run_case(case: Case, test_type: TestType, out_root: Path, mpiexec: str,
         timestep=case.runparams.get("timestep", 0.01),
         observables=observables,
         snapshot=snapshot,
+        correlated=correlated,
     )
 
     # Pass the input as an absolute path and let the child run in out_dir (so

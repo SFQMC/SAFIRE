@@ -251,6 +251,56 @@ An execute block represents one execution stage of an AFQMC calculation. It cont
      - set so that :math:`E_\mathrm{shift}` relaxes on a scale of **equilibration_steps**/10 steps
      - The fraction :math:`d` of the gap to the average energy that the energy shift closes once per step of the equilibration phase under the update :math:`E_\mathrm{shift} \mathrel{+}= d (E - E_\mathrm{shift})`.
 
+.. _correlated_sampling_block:
+
+``correlated_sampling``
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Optional block inside an ``execute`` stage of the ground state driver. It propagates the stage's own
+system (system 0: its ``hamiltonian`` and ``wavefunction``) together with further systems, with identical
+auxiliary-field random numbers and one shared branching and population control decision, so that energy differences
+between the systems have a much smaller statistical error than independent runs (the dynamic realization with resets
+of :cite:`ChenCorrelatedSampling2023`). All systems write to the same
+results file, system m to the group ``Stage<N>/System<m>``, so that ``Results`` reads its energy as
+``System<m>/Energy``; the stage group ``Stage<N>`` carries the ``reset_interval`` as an attribute. The stage measures the energy only; the log shows E_m - E_0 of every system and the correlation metric Q (Eq. 9 of the paper,
+evaluated on the walker weights normalized per system, 0 for identical weights). Every rank propagates every system,
+so a stage with M systems costs about M times a single run.
+
+.. code-block:: json
+
+   "correlated_sampling": {"reference_weight": "mean",
+                           "reset_interval": 500,
+                           "systems": [{"hamiltonian": {"name": "ham_hi", "filename": "ham_hi.h5"},
+                                        "wavefunction": {"name": "trial_hi", "filename": "trial.h5"}}]}
+
+.. list-table::
+   :header-rows: 1
+
+   * - Parameter
+     - Default
+     - Description
+   * - **systems**
+     - *required*
+     - List of further systems, each with a ``hamiltonian`` and a ``wavefunction``, which may be system 0's. The walker
+       set must be initialized from system 0's wavefunction.
+   * - **reference_weight**
+     - mean
+     - Weight on which the shared branching decision is taken (Eq. 6): the ``mean``, the root mean square (``rms``)
+       or the ``max`` of the walker's weights in all systems, each system normalized by its average weight.
+   * - **reset_interval**
+     - 0
+     - Steps between resets after equilibration: the systems 1..M-1 restart from the walkers of system 0, reweighted
+       by the ratio of the trial overlaps, with their own local energies (Fig. 4 of the paper). 0 = no resets.
+       Every reset starts the energy differences at the mixed-estimator value. ``reset_interval`` has to be a
+       multiple of ``measure_interval`` x ``binsize``, and ``equilibration_steps`` a multiple of ``measure_interval``,
+       so that no bin of the energy series contains a reset.
+
+The systems are correlated through shared random numbers, each system applying its own force bias. With continuous
+Hubbard-Stratonovich fields the propagated fields then differ by an amount proportional to the difference of the
+Hamiltonians. With discrete fields, a shared random number selects different discrete field values in the systems at a
+rate proportional to that difference, and every such event decorrelates the walker; continuous fields
+(``hst_type``) are recommended for correlated sampling.
+
 .. _estimator_block:
 
 ``estimators``

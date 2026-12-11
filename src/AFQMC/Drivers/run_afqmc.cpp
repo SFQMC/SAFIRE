@@ -16,108 +16,234 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
+#include <functional>
 #include <string>
-#include <string_view>
+#include <vector>
 
 #include "config.h"
 #include "utilities/memory_utils.hpp"
 
 #include "AFQMC/config.h"
+#include "AFQMC/Drivers/average_energy.hpp"
 #include "AFQMC/Drivers/run_afqmc.hpp"
 #include "AFQMC/Utilities/AFQMCTimer.h"
-#include "AFQMC/Walkers/population_control.hpp"
+#include "AFQMC/Walkers/correlated_population_control.hpp"
 #include "IO/app_loggers.h"
 #include "IO/banner.hpp"
 
 namespace sfqmc::afqmc {
 
 template<MEMORY_SPACE MEM>
+void reset_correlated_systems(std::vector<WalkerSet<MEM>>& wsets, std::vector<Wavefunction<MEM>*> const& wavefunctions) {
+  int const M  = int(wsets.size());
+  int const nw = wsets[0].size();
+  nda::array<ComplexType, 1> log_ovlp0(nw), log_ovlp(nw), weight(nw);
+  wsets[0].getProperty(OVLP, log_ovlp0);
+  for(int m = 1; m < M; ++m) {
+    wsets[m] = wsets[0];
+    wavefunctions[m]->Energy(wsets[m]);
+    wsets[m].getProperty(OVLP, log_ovlp);
+    wsets[m].getProperty(WEIGHT, weight);
+    for(int i = 0; i < nw; ++i) {
+      weight(i) *= std::exp((log_ovlp(i) - log_ovlp0(i)).real());
+    }
+    wsets[m].setProperty(WEIGHT, weight);
+    // the hybrid pseudo energy restarts from this system's local energy
+    seedPseudoEnergy(wsets[m]);
+  }
+}
+
+template<MEMORY_SPACE MEM>
+RealType correlation_metric(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
+                            std::vector<WalkerSet<MEM>> const& wsets) {
+  int const M    = int(wsets.size());
+  int const nw   = wsets[0].size();
+  int const ntot = mpi.comm.all_reduce_value(nw);
+  nda::array<ComplexType, 1> weight(nw);
+  nda::array<RealType, 2> abs_weights(M, nw);
+  std::vector<RealType> norm(M, 0.0);
+  for(int m = 0; m < M; ++m) {
+    wsets[m].getProperty(WEIGHT, weight);
+    for(int i = 0; i < nw; ++i) {
+      abs_weights(m, i) = std::abs(weight(i));
+      norm[m] += abs_weights(m, i);
+    }
+  }
+  mpi.comm.all_reduce_in_place_n(norm.data(), M, std::plus<>{});
+  for(int m = 0; m < M; ++m) {
+    norm[m] /= ntot;
+  }
+
+  RealType q = 0.0;
+  for(int i = 0; i < nw; ++i) {
+    RealType s1 = 0.0, s2 = 0.0;
+    for(int m = 0; m < M; ++m) {
+      RealType const x = abs_weights(m, i) / norm[m];
+      s1 += x;
+      s2 += x * x;
+    }
+    if(s1 > 0.0) {
+      q += std::sqrt(std::max(0.0, M * s2 / (s1 * s1) - 1.0));
+    }
+  }
+  mpi.comm.all_reduce_in_place_n(&q, 1, std::plus<>{});
+  return q / ntot;
+}
+
+template<MEMORY_SPACE MEM>
 void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
                std::string const& output_name,
                ExecuteParameters const& exec,
-               RealType Eshift,
-               WalkerSet<MEM>& wset,
-               Propagator<MEM>& propagator,
-               Estimators<MEM>& estimators) {
+               std::vector<RealType> Eshift,
+               std::vector<WalkerSet<MEM>>& wsets,
+               std::vector<Propagator<MEM>>& propagators,
+               std::vector<Estimators<MEM>>& estimators,
+               std::vector<Wavefunction<MEM>*> const& wavefunctions) {
+  int const M    = int(wsets.size());
+  auto const& cs = exec.correlated_sampling;
+  utils::check(cs || M == 1, "run_afqmc: {} systems, but the stage has no \"correlated_sampling\" block.", M);
+  int const reset_interval = cs ? cs->reset_interval : 0;
+
   app_log(1, banner("Beginning AFQMC calculation"));
+  if(cs) {
+    app_log(1, "Correlated sampling: {} systems, reference weight: {}, reset interval: {}", M,
+            nlohmann::json(cs->reference_weight).get<std::string>(),
+            reset_interval > 0 ? std::to_string(reset_interval) + " steps" : std::string("none"));
+    for(int m = 0; m < M; ++m) {
+      app_log(1, "  system {}: initial weight {}, walkers {}, Eshift {}", m, wsets[m].GlobalWeight(),
+              wsets[m].GlobalPopulation(), Eshift[m]);
+    }
+  } else {
+    app_log(1, "Initial weight and number of walkers: {}, {}", wsets[0].GlobalWeight(), wsets[0].GlobalPopulation());
+    app_log(1, "Initial Eshift: {} ", Eshift[0]);
+  }
 
-  RealType w0   = wset.GlobalWeight();
-  int nwalk_ini = wset.GlobalPopulation();
-
-  app_log(1, "Initial weight and number of walkers: {}, {}", w0, nwalk_ini);
-  app_log(1, "Initial Eshift: {} ", Eshift);
-
-  const int steps         = resolved(exec.steps, "steps");
-
-  const int log_interval = std::max(1, steps / 100);
+  const int steps             = resolved(exec.steps, "steps");
+  const int log_interval      = std::max(1, steps / 100);
   const int step_format_width = int(std::to_string(steps).size());
 
   const double Eshift_relaxation_factor = resolved(exec.Eshift_relaxation_factor, "Eshift_relaxation_factor");
 
-  // three equal columns tiling the full rule width, shared by the header and the rows
-  constexpr int log_col = default_banner_width / 3;
-  static_assert(3 * log_col == default_banner_width, "columns must tile the rule exactly");
-  constexpr std::string_view log_row = "{:<{}}{:>{}}{:>{}}";
+  struct LogColumns {
+    int clock, step, energy, difference, q;
+  };
+  // wall clock, step and energy in three equal columns tiling the full rule width
+  constexpr LogColumns plain_columns{.clock = 25, .step = 25, .energy = 25, .difference = 0, .q = 0};
+  constexpr LogColumns correlated_columns{.clock = 19, .step = 16, .energy = 11, .difference = 19, .q = 10};
 
-  app_log(2, hrule());
-  app_log(2, log_row, "Wall clock", log_col, "Step", log_col, "Energy", log_col);
-  app_log(2, hrule());
+  LogColumns const col = cs ? correlated_columns : plain_columns;
+  int const log_width  = col.clock + col.step + col.energy + (M - 1) * col.difference + col.q;
 
+  std::string head =
+      std::format("{:<{}}{:>{}}{:>{}}", "Wall clock", col.clock, "Step", col.step, "Energy", col.energy);
+  for(int m = 1; m < M; ++m) {
+    head += std::format("{:>{}}", std::format("E[{}]-E[0]", m), col.difference);
+  }
+  if(cs) {
+    head += std::format("{:>{}}", "Q", col.q);
+  }
+  app_log(2, hrule(log_width));
+  app_log(2, "{}", head);
+  app_log(2, hrule(log_width));
+
+  RealType qsum = 0.0;
+  int qcount    = 0;
+  int nreset    = 0;
   for(int step = 0; step < steps; ++step) {
     auto step_time = timers.step.start();
-    propagator.Propagate(wset, Eshift);
+    for(int m = 0; m < M; ++m) {
+      propagators[m].Propagate(wsets[m], Eshift[m]);
+    }
 
     if(step % exec.walker_ortho_interval == 0) {
       auto ortho_time = timers.ortho.start();
-      propagator.Orthogonalize(wset);
+      for(int m = 0; m < M; ++m) {
+        propagators[m].Orthogonalize(wsets[m]);
+      }
       ortho_time.stop();
     }
 
-
     if(step % exec.population_control_interval == 0) {
       auto popcontrol_time = timers.popcontrol.start();
-      population_control(mpi, *wset.getRNG(), wset);
+      if(cs) {
+        qsum += correlation_metric(mpi, wsets);
+        ++qcount;
+        correlated_population_control(mpi, *wsets[0].getRNG(), wsets, *cs);
+      } else {
+        population_control(mpi, *wsets[0].getRNG(), wsets[0]);
+      }
       popcontrol_time.stop();
     }
 
     if(step >= exec.equilibration_steps) {
       // every estimator is offered every step and decides for itself whether this is one of
       // its own; one that skips a step does no work on it
-      estimators.measure(mpi, step, wset);
+      for(int m = 0; m < M; ++m) {
+        estimators[m].measure(mpi, step, wsets[m]);
+      }
     } else {
-      Eshift += Eshift_relaxation_factor * (propagator.growthEnergy() - Eshift);
+      for(int m = 0; m < M; ++m) {
+        Eshift[m] += Eshift_relaxation_factor * (propagators[m].growthEnergy() - Eshift[m]);
+      }
       // back propagation starts its first window here, rather than at the stale anchor its
       // constructor took before equilibration
       if(step == exec.equilibration_steps - 1) {
-        estimators.equilibrated(step, wset);
+        for(int m = 0; m < M; ++m) {
+          estimators[m].equilibrated(step, wsets[m]);
+        }
       }
     }
 
-    if(step % log_interval == 0 || step == steps-1) {
-      const double energy = propagator.growthEnergy();
-      const auto now = std::chrono::current_zone()->to_local(
+    // dynamic reset (Chen et al., Fig. 4) after the measurement of every reset_interval-th step after
+    // equilibration; the measurement of step s belongs to window (s - equilibration_steps) / reset_interval
+    if(reset_interval > 0 && step >= exec.equilibration_steps &&
+       (step - exec.equilibration_steps + 1) % reset_interval == 0 && step < steps - 1) {
+      reset_correlated_systems(wsets, wavefunctions);
+      ++nreset;
+    }
+
+    if(step % log_interval == 0 || step == steps - 1) {
+      const double e0 = propagators[0].growthEnergy();
+      const auto now  = std::chrono::current_zone()->to_local(
           std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
 
       // app_log formats through spdlog's bundled fmt, which has no chrono formatter here,
       // so the timestamp is rendered by std::format and passed on as a string
-      app_log(2, log_row, std::format("{:%F %T}", now), log_col,
-              std::format("{:>{}}/{}", step+1, step_format_width, steps), log_col,
-              std::format("{:#.15g}", energy), log_col);
+      std::string row = std::format("{:<{}}{:>{}}{:>{}}", std::format("{:%F %T}", now), col.clock,
+                                    std::format("{:>{}}/{}", step + 1, step_format_width, steps), col.step,
+                                    std::format("{:#.{}g}", e0, cs ? 5 : 15), col.energy);
+      for(int m = 1; m < M; ++m) {
+        row += std::format("{:>{}}", std::format("{:.10f}", propagators[m].growthEnergy() - e0), col.difference);
+      }
+      if(cs) {
+        row += std::format("{:>{}}", std::format("{:.5f}", qcount > 0 ? qsum / qcount : 0.0), col.q);
+        qsum   = 0.0;
+        qcount = 0;
+      }
+      app_log(2, "{}", row);
     }
 
     // resize stack pointers to match maximum buffer use
     utils::resize_nda_static_allocator();
   }
-  app_log(2, hrule());
+  app_log(2, hrule(log_width));
+  if(reset_interval > 0) {
+    app_log(1, "Correlated sampling: {} resets of systems 1..{} from system 0.", nreset, M - 1);
+  }
 
   if(mpi.comm.root()) {
     std::string results_filename = std::format("{}.results.h5", output_name);
-    estimators.write(results_filename);
+    for(auto& est : estimators) {
+      est.write(results_filename);
+    }
     app_log(1, "Results written to '{}'.", results_filename);
   }
 
-  propagator.printBoundStatistics(Eshift);
+  for(int m = 0; m < M; ++m) {
+    propagators[m].printBoundStatistics(Eshift[m]);
+  }
 
   if(mpi.comm.root()) {
     timers.print_all();
@@ -127,10 +253,14 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
 }
 
 // Instantiate
-#define __inst__(M)                                                                                \
-  template void run_afqmc<M>(utils::mpi_context_t<boost::mpi3::communicator>&, std::string const&,  \
-                             ExecuteParameters const&, RealType, WalkerSet<M>&, Propagator<M>&,     \
-                             Estimators<M>&);
+#define __inst__(M)                                                                                            \
+  template void reset_correlated_systems<M>(std::vector<WalkerSet<M>>&, std::vector<Wavefunction<M>*> const&); \
+  template RealType correlation_metric<M>(utils::mpi_context_t<boost::mpi3::communicator>&,                     \
+                                          std::vector<WalkerSet<M>> const&);                                    \
+  template void run_afqmc<M>(utils::mpi_context_t<boost::mpi3::communicator>&, std::string const&,             \
+                             ExecuteParameters const&, std::vector<RealType>, std::vector<WalkerSet<M>>&,      \
+                             std::vector<Propagator<M>>&, std::vector<Estimators<M>>&,                         \
+                             std::vector<Wavefunction<M>*> const&);
 
 __inst__(HOST_MEMORY)
 #if defined(ENABLE_DEVICE)

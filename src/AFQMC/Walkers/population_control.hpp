@@ -64,7 +64,24 @@ inline nda::vector<int> comb(utils::HostRandomGenerator& rng, nda::vector<RealTy
   return offspring;
 }
 
-
+/// Comb on the weights of the global population, rank r holding counts[r] of them: gathers the weights on the root,
+/// draws the comb there and returns the copies of every walker, in the layout swap_walkers_async takes.
+///
+/// Collective over mpi.comm.
+inline nda::vector<int> global_comb(utils::mpi_context_t<>& mpi, utils::HostRandomGenerator& rng,
+                                    nda::vector_const_view<RealType> weights, std::vector<int> const& counts) {
+  std::vector<int> displs(counts.size());
+  std::exclusive_scan(counts.begin(), counts.end(), displs.begin(), 0);
+  int const ntot = displs.back() + counts.back();
+  nda::vector<RealType> all_weights(mpi.comm.root() ? ntot : 0);
+  mpi.comm.gatherv_n(weights.data(), weights.size(), all_weights.data(), counts.data(), displs.data(), 0);
+  nda::vector<int> offspring(ntot);
+  if(mpi.comm.root()) {
+    offspring = comb(rng, std::move(all_weights), ntot);
+  }
+  mpi.broadcast(offspring);
+  return offspring;
+}
 
 struct walker_transfer {
   int src;    // sending rank
@@ -208,6 +225,20 @@ inline void swap_walkers_async(utils::mpi_context_t<>& mpi, WalkerSet<MEM>& wset
                std::distance(next_slot, free_slots.end()));
 }
 
+/// Copies the walker weights into the weight history entry of the last completed step, which has to hold the
+/// weights that population control gave the walkers after that step.
+template<MEMORY_SPACE MEM>
+inline void store_last_weight_history(WalkerSet<MEM>& wset) {
+  if(int nhist = wset.HistoryBufferLength(); nhist > 0) {
+    int const nw = wset.size();
+    memory::buffered_array<HOST_MEMORY, ComplexType, 1> weights(nw);
+    wset.getProperty(WEIGHT, weights);
+    int his_pos  = (wset.getHistoryPos() + nhist - 1) % nhist;
+    auto history = wset.getWeightHistory();
+    history(nda::range(nw), his_pos) = weights;
+  }
+}
+
 
 /*
  * Comb population control: resamples the global population by |w| on the root, redistributes
@@ -221,37 +252,22 @@ inline void population_control(utils::mpi_context_t<>& mpi, utils::HostRandomGen
 
   // the ranks need not hold the same number of walkers, and each one keeps its own
   std::vector<int> counts = mpi.comm.all_gather_value(nw);
-  std::vector<int> displs(counts.size());
-  std::exclusive_scan(counts.begin(), counts.end(), displs.begin(), 0);
-  int ntot = displs.back() + counts.back();
 
   memory::buffered_array<HOST_MEMORY, ComplexType, 1> complex_weights(nw);
   wset.getProperty(WEIGHT, complex_weights);
 
   nda::vector<RealType> weights(nw);
   std::ranges::transform(complex_weights, weights.begin(), [](ComplexType w) { return std::abs(w); });
+  nda::vector<int> const offspring = global_comb(mpi, rng, weights, counts);
 
-  nda::vector<RealType> all_weights(mpi.comm.root() ? ntot : 0);
-  mpi.comm.gatherv_n(weights.data(), nw, all_weights.data(), counts.data(), displs.data(), 0);
-
-  nda::vector<int> offspring(ntot);
-  if(mpi.comm.root()) {
-    offspring = comb(rng, std::move(all_weights), ntot);
+  // unit weights with the walkers' phases, carried to the copies by the walker exchange; comb never copies a
+  // zero-weight walker
+  for(int i = 0; i < nw; ++i) {
+    complex_weights(i) = weights(i) > 0.0 ? complex_weights(i) / weights(i) : 0.0;
   }
-  mpi.broadcast(offspring);
-  swap_walkers_async(mpi, wset, offspring, counts);
-
-  // every copy now carries its parent's weight; comb never copies a zero-weight walker
-  wset.getProperty(WEIGHT, complex_weights);
-  std::ranges::transform(complex_weights, complex_weights.begin(), [](ComplexType w) { return w / std::abs(w); });
   wset.setProperty(WEIGHT, complex_weights);
-
-  // the last completed step's history entry holds the same weight
-  if(int nhist = wset.HistoryBufferLength(); nhist > 0) {
-    int his_pos = (wset.getHistoryPos() + nhist - 1) % nhist;
-    auto history = wset.getWeightHistory();
-    history(nda::range(nw), his_pos) = complex_weights;
-  }
+  swap_walkers_async(mpi, wset, offspring, counts);
+  store_last_weight_history(wset);
 }
 
 }
