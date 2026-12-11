@@ -61,4 +61,12 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
 template<MEMORY_SPACE MEM>
 void reset_correlated_systems(std::vector<WalkerSet<MEM>>& wsets, std::vector<Wavefunction<MEM>*> const& wavefunctions);
 
+/// Correlation metric of correlated sampling (Chen et al., Eq. 9) on the normalized weights x_{n,m} = |w_{n,m}|/a_m,
+/// with a_m the average weight of system m over the global population of N walkers:
+/// Q = (1/N) sum_n sqrt(M sum_m x_{n,m}^2 / (sum_m x_{n,m})^2 - 1); 0 when all systems carry the same weights.
+/// Collective over mpi.comm.
+template<MEMORY_SPACE MEM>
+RealType correlation_metric(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
+                            std::vector<WalkerSet<MEM>> const& wsets);
+
 } // namespace sfqmc::afqmc

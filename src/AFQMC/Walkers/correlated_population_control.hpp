@@ -23,42 +23,6 @@
 
 namespace sfqmc::afqmc {
 
-namespace detail {
-
-/// Weights of every system: complex weights cw[m](n), their moduli aw(m, n) = |w_{n,m}|, the average weight a_m of
-/// every system over the global population (norm[m]) and the global number of walkers.
-template<MEMORY_SPACE MEM>
-inline void correlated_weight_moduli(utils::mpi_context_t<>& mpi, std::vector<WalkerSet<MEM>> const& wsets,
-                                     std::vector<nda::vector<ComplexType>>& cw, nda::array<RealType, 2>& aw,
-                                     std::vector<RealType>& norm, int& ntot) {
-  int const M  = int(wsets.size());
-  int const nw = wsets[0].size();
-  for(int m = 1; m < M; ++m) {
-    utils::check(wsets[m].size() == nw,
-                 "correlated_population_control: system {} holds {} walkers on rank {}, system 0 holds {}.", m,
-                 wsets[m].size(), mpi.comm.rank(), nw);
-  }
-  ntot = nw;
-  mpi.comm.all_reduce_in_place_n(&ntot, 1, std::plus<>{});
-  cw.assign(M, nda::vector<ComplexType>(nw));
-  aw = nda::array<RealType, 2>(M, nw);
-  norm.assign(M, 0.0);
-  for(int m = 0; m < M; ++m) {
-    wsets[m].getProperty(WEIGHT, cw[m]);
-    for(int i = 0; i < nw; ++i) {
-      aw(m, i) = std::abs(cw[m](i));
-      norm[m] += aw(m, i);
-    }
-  }
-  mpi.comm.all_reduce_in_place_n(norm.data(), M, std::plus<>{});
-  for(int m = 0; m < M; ++m) {
-    norm[m] /= RealType(ntot);
-    utils::check(norm[m] > 0.0, "correlated_population_control: the total weight of system {} collapsed to 0.", m);
-  }
-}
-
-} // namespace detail
-
 /*
  * Branching and population control for correlated sampling (S. Chen, Y. Yang, M. A. Morales and S. Zhang,
  * Phys. Rev. Research 5, 043169 (2023), Sec. III and Fig. 3).
@@ -87,46 +51,60 @@ inline void correlated_weight_moduli(utils::mpi_context_t<>& mpi, std::vector<Wa
  *     would drift from comb to comb into the per-system weight bound. With M = 1 and first (and no walker below the
  *     threshold) this is population_control.
  *
- * Returns the correlation metric Q of Eq. 9, evaluated on the normalized weights x_{n,m} = |w_{n,m}|/a_m before the
- * comb, Q = (1/N) sum_n sqrt(M sum_m x_{n,m}^2 / (sum_m x_{n,m})^2 - 1); 0 when all systems carry the same weights.
  * Collective over mpi.comm.
  */
 template<MEMORY_SPACE MEM>
-inline RealType correlated_population_control(utils::mpi_context_t<>& mpi, utils::HostRandomGenerator& rng,
-                                              std::vector<WalkerSet<MEM>>& wsets,
-                                              CorrelatedSamplingParameters const& params) {
+inline void correlated_population_control(utils::mpi_context_t<>& mpi, utils::HostRandomGenerator& rng,
+                                          std::vector<WalkerSet<MEM>>& wsets,
+                                          CorrelatedSamplingParameters const& params) {
   using nda::range;
   int const M  = int(wsets.size());
   int const nw = wsets[0].size();
-  std::vector<nda::vector<ComplexType>> cw;
-  nda::array<RealType, 2> aw;
-  std::vector<RealType> norm;
-  int ntot = 0;
-  detail::correlated_weight_moduli(mpi, wsets, cw, aw, norm, ntot);
+  for(int m = 1; m < M; ++m) {
+    utils::check(wsets[m].size() == nw,
+                 "correlated_population_control: system {} holds {} walkers on rank {}, system 0 holds {}.", m,
+                 wsets[m].size(), mpi.comm.rank(), nw);
+  }
+  std::vector<int> counts = mpi.comm.all_gather_value(nw);
+  std::vector<int> displs(counts.size());
+  std::exclusive_scan(counts.begin(), counts.end(), displs.begin(), 0);
+  int const ntot = displs.back() + counts.back();
 
-  // 2. reference weights, and Q on the normalized weights
+  // 1. weights of every system, and their average modulus a_m over the global population
+  nda::array<ComplexType, 2> complex_weights(M, nw);
+  nda::array<RealType, 2> abs_weights(M, nw);
+  std::vector<RealType> norm(M, 0.0);
+  for(int m = 0; m < M; ++m) {
+    wsets[m].getProperty(WEIGHT, complex_weights(m, range::all));
+    for(int i = 0; i < nw; ++i) {
+      abs_weights(m, i) = std::abs(complex_weights(m, i));
+      norm[m] += abs_weights(m, i);
+    }
+  }
+  mpi.comm.all_reduce_in_place_n(norm.data(), M, std::plus<>{});
+  for(int m = 0; m < M; ++m) {
+    norm[m] /= ntot;
+    utils::check(norm[m] > 0.0, "correlated_population_control: the total weight of system {} collapsed to 0.", m);
+  }
+
+  // 2. reference weights
   CSReferenceWeight const reference = params.reference_weight;
   nda::vector<RealType> ref(nw);
   nda::vector<int> safe(nw);
   safe() = 0;
-  RealType qsum = 0.0;
   for(int i = 0; i < nw; ++i) {
-    RealType s1 = 0.0, s2 = 0.0, mx = 0.0;
+    RealType s1 = 0.0, mx = 0.0;
     for(int m = 0; m < M; ++m) {
-      RealType const x = aw(m, i) / norm[m];
+      RealType const x = abs_weights(m, i) / norm[m];
       s1 += x;
-      s2 += x * x;
       mx = std::max(mx, x);
-    }
-    if(s1 > 0.0) {
-      qsum += std::sqrt(std::max(0.0, M * s2 / (s1 * s1) - 1.0));
     }
     switch(reference) {
       case CSReferenceWeight::mean: ref(i) = s1 / M; break;
       case CSReferenceWeight::max: ref(i) = mx; break;
       case CSReferenceWeight::first:
-        if(aw(0, i) > params.safe_threshold * norm[0]) {
-          ref(i) = aw(0, i);
+        if(abs_weights(0, i) > params.safe_threshold * norm[0]) {
+          ref(i) = abs_weights(0, i);
         } else if(mx > params.safe_threshold) {
           safe(i) = 1; // Eq. 8: small in the first system, not in another one
         } else {
@@ -135,7 +113,6 @@ inline RealType correlated_population_control(utils::mpi_context_t<>& mpi, utils
         break;
     }
   }
-  mpi.comm.all_reduce_in_place_n(&qsum, 1, std::plus<>{});
 
   // Eq. 8: reference weight of the walkers kept out of the comb
   if(reference == CSReferenceWeight::first) {
@@ -156,9 +133,6 @@ inline RealType correlated_population_control(utils::mpi_context_t<>& mpi, utils
   }
 
   // 3. one comb on the global population; the safe walkers get one copy each and the comb places the other copies
-  std::vector<int> counts = mpi.comm.all_gather_value(nw);
-  std::vector<int> displs(counts.size());
-  std::exclusive_scan(counts.begin(), counts.end(), displs.begin(), 0);
   nda::vector<RealType> all_ref(mpi.comm.root() ? ntot : 0);
   nda::vector<int> all_safe(mpi.comm.root() ? ntot : 0);
   mpi.comm.gatherv_n(ref.data(), nw, all_ref.data(), counts.data(), displs.data(), 0);
@@ -192,7 +166,7 @@ inline RealType correlated_population_control(utils::mpi_context_t<>& mpi, utils
     RealType const s = normalize ? norm[m] : 1.0;
     nda::vector<ComplexType> buf(nw);
     for(int i = 0; i < nw; ++i) {
-      buf(i) = ref(i) > 0.0 ? cw[m](i) / (ref(i) * s) : ComplexType(0.0);
+      buf(i) = ref(i) > 0.0 ? complex_weights(m, i) / (ref(i) * s) : 0.0;
     }
     wsets[m].setProperty(WEIGHT, buf);
     swap_walkers_async(mpi, wsets[m], offspring, counts);
@@ -205,8 +179,6 @@ inline RealType correlated_population_control(utils::mpi_context_t<>& mpi, utils
       history(range(nw), his_pos) = buf;
     }
   }
-
-  return qsum / RealType(ntot);
 }
 
 } // namespace sfqmc::afqmc

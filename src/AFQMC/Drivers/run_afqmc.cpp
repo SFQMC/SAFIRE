@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,43 @@ void reset_correlated_systems(std::vector<WalkerSet<MEM>>& wsets, std::vector<Wa
     // the hybrid pseudo energy restarts from this system's local energy
     seedPseudoEnergy(wsets[m]);
   }
+}
+
+template<MEMORY_SPACE MEM>
+RealType correlation_metric(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
+                            std::vector<WalkerSet<MEM>> const& wsets) {
+  int const M    = int(wsets.size());
+  int const nw   = wsets[0].size();
+  int const ntot = mpi.comm.all_reduce_value(nw);
+  nda::array<ComplexType, 1> weight(nw);
+  nda::array<RealType, 2> abs_weights(M, nw);
+  std::vector<RealType> norm(M, 0.0);
+  for(int m = 0; m < M; ++m) {
+    wsets[m].getProperty(WEIGHT, weight);
+    for(int i = 0; i < nw; ++i) {
+      abs_weights(m, i) = std::abs(weight(i));
+      norm[m] += abs_weights(m, i);
+    }
+  }
+  mpi.comm.all_reduce_in_place_n(norm.data(), M, std::plus<>{});
+  for(int m = 0; m < M; ++m) {
+    norm[m] /= ntot;
+  }
+
+  RealType q = 0.0;
+  for(int i = 0; i < nw; ++i) {
+    RealType s1 = 0.0, s2 = 0.0;
+    for(int m = 0; m < M; ++m) {
+      RealType const x = abs_weights(m, i) / norm[m];
+      s1 += x;
+      s2 += x * x;
+    }
+    if(s1 > 0.0) {
+      q += std::sqrt(std::max(0.0, M * s2 / (s1 * s1) - 1.0));
+    }
+  }
+  mpi.comm.all_reduce_in_place_n(&q, 1, std::plus<>{});
+  return q / ntot;
 }
 
 template<MEMORY_SPACE MEM>
@@ -126,8 +164,9 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
     if(step % exec.population_control_interval == 0) {
       auto popcontrol_time = timers.popcontrol.start();
       if(cs) {
-        qsum += correlated_population_control(mpi, *wsets[0].getRNG(), wsets, *cs);
+        qsum += correlation_metric(mpi, wsets);
         ++qcount;
+        correlated_population_control(mpi, *wsets[0].getRNG(), wsets, *cs);
       } else {
         population_control(mpi, *wsets[0].getRNG(), wsets[0]);
       }
@@ -212,6 +251,8 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
 // Instantiate
 #define __inst__(M)                                                                                            \
   template void reset_correlated_systems<M>(std::vector<WalkerSet<M>>&, std::vector<Wavefunction<M>*> const&); \
+  template RealType correlation_metric<M>(utils::mpi_context_t<boost::mpi3::communicator>&,                     \
+                                          std::vector<WalkerSet<M>> const&);                                    \
   template void run_afqmc<M>(utils::mpi_context_t<boost::mpi3::communicator>&, std::string const&,             \
                              ExecuteParameters const&, std::vector<RealType>, std::vector<WalkerSet<M>>&,      \
                              std::vector<Propagator<M>>&, std::vector<Estimators<M>>&,                         \
