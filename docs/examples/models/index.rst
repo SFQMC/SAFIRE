@@ -13,3 +13,4 @@ HF calculations, and safiretools to generate Hamiltonians and write trial wavefu
    :maxdepth: 1
 
    /examples/models/0*/*
+   /examples/models/1*/*

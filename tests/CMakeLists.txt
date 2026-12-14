@@ -5,6 +5,7 @@ target_include_directories(catch_main PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # Consolidated AFQMC test binary
 add_executable(test_afqmc
   test_allocators.cpp
+  test_correlated_sampling.cpp
   test_execute.cpp
   test_estimators.cpp
   test_polarized_consistency.cpp

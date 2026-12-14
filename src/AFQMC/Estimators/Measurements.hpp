@@ -21,7 +21,6 @@
 #include <format>
 #include <map>
 #include <memory>
-#include <ranges>
 #include <string>
 
 #include "AFQMC/config.h"
@@ -66,16 +65,11 @@ public:
     acc->add(sample);
   }
 
+  // the prefix and every observable name are '/'-separated paths
   void write(h5::group& out) {
-    h5::group base = prefix_.empty() ? out : utils::h5_open_or_create(out, prefix_);
+    h5::group base = utils::h5_open_or_create_path(out, prefix_);
     for(auto& [name, obs] : observables_) {
-      // an observable name is a '/'-separated path, which has to be created one component at a
-      // time because H5Gcreate2 does not create intermediate groups
-      h5::group group = base;
-      for(auto const component : std::views::split(name, '/')) {
-        group = utils::h5_open_or_create(group, std::string(component.begin(), component.end()));
-      }
-      obs->write(group);
+      obs->write(utils::h5_open_or_create_path(base, name));
     }
   }
 

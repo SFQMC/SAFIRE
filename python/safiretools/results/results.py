@@ -11,7 +11,8 @@
 """The observables of a finished AFQMC run, as written to its results.h5.
 
 One `execute` block of the input writes its observables below a `Stage<N>` group of its
-own, each of them as a `bins` dataset whose leading axis is the bin index. A bin is
+own, each of them as a `bins` dataset whose leading axis is the bin index; a correlated
+sampling stage writes those of its system m below `Stage<N>/System<m>`. A bin is
 already divided by the walker weight denominator when it is measured, so averaging over
 bins is an unweighted mean.
 """
@@ -74,8 +75,10 @@ class Results:
     """The observables of one stage of a results.h5.
 
     One `execute` block of the input writes its observables below a ``Stage<N>`` group of
-    its own, and a `Results` reads one such stage. The file is opened for each read rather
-    than held open, so a run still writing to it is picked up on the next call.
+    its own, and a `Results` reads one such stage. A correlated sampling stage writes those
+    of its system m below ``System<m>`` of its stage group, read as ``"System1/Energy"``. The
+    file is opened for each read rather than held open, so a run still writing to it is
+    picked up on the next call.
 
     Parameters
     ----------

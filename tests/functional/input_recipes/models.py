@@ -102,6 +102,12 @@ def build_hubbard_4x4(ctx: BuildContext) -> None:
             {"t": 1.0, "U": -4.0},
         "ham_collinear_Um4_cont_charge.h5":
             {"t": 1.0, "U": -4.0, "hst_types": {"U": "continuous_charge"}},
+        # the two systems of the correlated sampling case, U = 6 -+ 0.01 (continuous fields: correlated sampling
+        # shares the field random numbers, so the fields should change smoothly with the hamiltonian)
+        "ham_collinear_U5p99_cont_spin.h5":
+            {"t": 1.0, "U": 5.99, "hst_types": {"U": "continuous_spin"}},
+        "ham_collinear_U6p01_cont_spin.h5":
+            {"t": 1.0, "U": 6.01, "hst_types": {"U": "continuous_spin"}},
     }
     for name, terms in variants.items():
         _hamiltonian({**HUBBARD_4X4, "hamiltonian": terms},
