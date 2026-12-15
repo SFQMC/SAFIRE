@@ -46,7 +46,8 @@ public:
                      memory::const_shared_array<MEM,ComplexType,1>&& h0_,
                      math::sparse::CSRMatrix auto&& vn_,
                      math::sparse::CSRMatrix auto&& vnT_,
-                     math::sparse::CSRMatrix auto&& u_,
+                     math::sparse::CSRMatrix auto&& u1_,
+                     math::sparse::CSRMatrix auto&& u2_,
                      bool shift_ = false,
                      [[maybe_unused]] bool p_shift_ = false
                     )
@@ -56,7 +57,8 @@ public:
         nCV(0),
         shift_one_body_terms(shift_),
         h0(std::move(h0_)),
-	U(std::move(u_)),
+        U1(std::move(u1_)),
+        U2(std::move(u2_)),
         SpVn(std::move(vn_)),
         SpVnT(std::move(vnT_))
   {
@@ -186,8 +188,9 @@ private:
   // Empty until update() runs; rebuilt wholesale on every update.
   memory::const_shared_array<MEM,ComplexType,1> hMF;
 
-  // need to keep a copy of the U matrix. Keeping on host memory.
-  math::sparse::csr_matrix<ValueType,HOST_MEMORY,int,int> U;
+  // the opposite-spin U1 and same-spin U2 interactions (see ModelInteractionKind), kept on the host
+  math::sparse::csr_matrix<ValueType,HOST_MEMORY,int,int> U1;
+  math::sparse::csr_matrix<ValueType,HOST_MEMORY,int,int> U2;
 
   // HS operator 
   csrMat<ComplexType> SpVn;
@@ -211,7 +214,7 @@ private:
     // if dt == 0, it will mess up the sparsity structure below
     utils::check(dt > 0, "dt has to be positive");
     
-    int NMO = U.extent(0) / 2;
+    int NMO = U1.extent(0);
 
 // you also want a way to guarantee also in the cpu that the term already exists, 
 // not being dynamically added. Add another version of += that works on gpus and that
@@ -237,9 +240,9 @@ private:
       // opposite spin terms
       int nFields = 0;
       for(long i=0; i<M; ++i) {
-        for(long p=U.row_begin(i); p<U.row_end(i); ++p) {
-          auto Uij = U.values(p);
-          long j = long(U.columns(p));
+        for(long p=U1.row_begin(i); p<U1.row_end(i); ++p) {
+          auto Uij = U1.values(p);
+          long j = U1.columns(p);
           if( std::abs(Uij) < 1e-6 ) continue;
           if( i > j ) continue;
           // add i up/j dn term 
@@ -272,9 +275,9 @@ private:
       }
       // same spin terms
       for(long i=0; i<M; ++i) {
-        for(long p=U.row_begin(i+M); p<U.row_end(i+M); ++p) {
-          auto Uij = U.values(p);
-          long j = long(U.columns(p));
+        for(long p=U2.row_begin(i); p<U2.row_end(i); ++p) {
+          auto Uij = U2.values(p);
+          long j = U2.columns(p);
           if( std::abs(Uij) < 1e-6 ) continue;
           if( i >= j ) continue;
           // add up/up term 

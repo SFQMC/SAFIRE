@@ -19,6 +19,7 @@
 #include "config.h" // NOLINT(misc-include-cleaner)
 #include "AFQMC/config.h"
 #include "utilities/check.hpp"
+#include "utilities/check_shape.hpp"
 #include "utilities/mpi_context.h"
   
 #include "numerics/sparse/sparse.hpp"
@@ -42,24 +43,17 @@ public:
                           std::vector<csrMat<ValueType>> && hij_,
                           std::vector<csrMat<ValueType>> && vj_,
                           std::vector<csrMat<ValueType>> && vx_,
-                          csrMat<ValueType> && u_,
-                          csrMat<ValueType> && j_,
-                          nda::MemoryVector auto && n2ij_,
                           RealType e0 = 0.0
                 )
-      : mpi(_mpi), 
+      : mpi(_mpi),
         walker_type(type),
-        n2IJ_host(std::move(n2ij_)),
-        n2IJ_dev(n2IJ_host),
         E0(e0),
         hij(std::move(hij_)),
         SpVJ(std::move(vj_)),
-        SpVX(std::move(vx_)),
-        U(std::move(u_)),
-        J(std::move(j_))
+        SpVX(std::move(vx_))
   {
-    // expect hij as a sparse Matrix with a single row (to reuse csr_matrix class) 
-    int nIJ = n2IJ_host.extent(0);
+    // expect hij as a sparse Matrix with a single row (to reuse csr_matrix class)
+    int nIJ = hij[0].extent(1);
     int nspin = type == COLLINEAR ? 2 : 1;
     utils::check(SpVJ.size() == 1 + (nspin-1)*2, "Size mismatch");
     utils::check(SpVX.size() == 1 + (nspin-1), "Size mismatch");
@@ -84,19 +78,19 @@ public:
     }
   }
 
-  auto get_n2IJ() const { return n2IJ_host(); };
-  auto get_n2IJ_dev() const { return n2IJ_dev(); }
   RealType energy_offset() const { return E0; }
 
-  void addOneBodyPropagatorMatrix(nda::array<ComplexType, 3> & H1, double dt)
+  // n2IJ: the energy index pairs, see build_index_pair_encoding
+  void addOneBodyPropagatorMatrix(nda::array<ComplexType, 3> & H1, double dt, nda::array<long, 1> const& n2IJ)
   {
     using nda::range;
     auto all = range::all;
     int nspin  = walker_type == COLLINEAR ? 2 : 1;
     int npol  = walker_type == NONCOLLINEAR ? 2 : 1;
     int NMO = H1.extent(1) / npol;
-    int nIJ = n2IJ_host.extent(0);
+    int nIJ = n2IJ.extent(0);
     utils::check(H1.shape() == std::array<long,3>{nspin, npol*NMO, npol*NMO}, "Shape mismatch");
+    utils::check_shape(hij[0], "hij", 1, nIJ);
 
     auto nnz0 = hij[0].nnz(0);
     auto nnz1 = hij[nspin-1].nnz(0);
@@ -107,12 +101,12 @@ public:
     {
       auto vals = nda::to_host(hij[0].values()(range(nIJ)));
       // hij should be compact
-      nda::copy_select(true, n2IJ_host, ComplexType(dt), vals, ComplexType(1.0), H2d(0,all));
+      nda::copy_select(true, n2IJ, ComplexType(dt), vals, ComplexType(1.0), H2d(0,all));
     }
     // beta component
     if(walker_type == COLLINEAR) {
       auto vals = nda::to_host(hij[1].values()(range(nIJ)));
-      nda::copy_select(true, n2IJ_host, ComplexType(dt), vals, ComplexType(1.0), H2d(1,all));
+      nda::copy_select(true, n2IJ, ComplexType(dt), vals, ComplexType(1.0), H2d(1,all));
     }
   }
 
@@ -127,7 +121,7 @@ public:
     using nda::range;
     auto all = range::all;
     int nwalk  = G.extent(1);
-    int nIJ = n2IJ_dev.extent(0);
+    int nIJ = hij[ispin].extent(1);
     utils::check(E.shape() == std::array<long,2>{nwalk,3}, "Shape mismatch");
     utils::check(G.extent(0) == nIJ, "Size mismatch");
 
@@ -188,10 +182,6 @@ private:
 
   WALKER_TYPES walker_type;
 
-  /* defines the compact ordering */
-  memory::array<HOST_MEMORY, int,1> n2IJ_host;  
-  memory::array<MEM, int,1> n2IJ_dev;
-
   RealType E0;
 
   int nnz_VJ[3];
@@ -207,13 +197,7 @@ private:
 
   // exchange 2-e matrix elements 
   // [0]:(alpha,alpha), [1]:(beta,beta)
-  std::vector<csrMat<ValueType>> SpVX; 
-
-  // combined U matrices 
-  csrMat<ValueType> U;
-
-  // combined J matrices 
-  csrMat<ValueType> J;
+  std::vector<csrMat<ValueType>> SpVX;
 
 };
 
