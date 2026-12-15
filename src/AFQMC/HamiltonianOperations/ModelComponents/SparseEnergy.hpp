@@ -57,14 +57,14 @@ public:
     int nspin = type == COLLINEAR ? 2 : 1;
     utils::check(SpVJ.size() == 1 + (nspin-1)*2, "Size mismatch");
     utils::check(SpVX.size() == 1 + (nspin-1), "Size mismatch");
-    utils::check(hij[0].shape() == std::array<long,2>{1,nIJ}, "Size mismatch");
-    utils::check(SpVJ[0].shape() == std::array<long,2>{nIJ,nIJ}, "Size mismatch");
-    utils::check(SpVX[0].shape() == std::array<long,2>{nIJ,nIJ}, "Size mismatch");
+    utils::check_shape(hij[0], "hij[0]", 1, nIJ);
+    utils::check_shape(SpVJ[0], "SpVJ[0]", nIJ, nIJ);
+    utils::check_shape(SpVX[0], "SpVX[0]", nIJ, nIJ);
     if(type == COLLINEAR) {
-      utils::check(hij[1].shape() == std::array<long,2>{1,nIJ}, "Size mismatch");
-      utils::check(SpVJ[1].shape() == std::array<long,2>{nIJ,nIJ}, "Size mismatch");
-      utils::check(SpVJ[2].shape() == std::array<long,2>{nIJ,nIJ}, "Size mismatch");
-      utils::check(SpVX[1].shape() == std::array<long,2>{nIJ,nIJ}, "Size mismatch");
+      utils::check_shape(hij[1], "hij[1]", 1, nIJ);
+      utils::check_shape(SpVJ[1], "SpVJ[1]", nIJ, nIJ);
+      utils::check_shape(SpVJ[2], "SpVJ[2]", nIJ, nIJ);
+      utils::check_shape(SpVX[1], "SpVX[1]", nIJ, nIJ);
     }
     for(int n=0; n<hij.size(); n++) 
       utils::check(hij[n].compact(), "Expect compact csr_matrix.");
@@ -89,7 +89,7 @@ public:
     int npol  = walker_type == NONCOLLINEAR ? 2 : 1;
     int NMO = H1.extent(1) / npol;
     int nIJ = n2IJ.extent(0);
-    utils::check(H1.shape() == std::array<long,3>{nspin, npol*NMO, npol*NMO}, "Shape mismatch");
+    utils::check_shape(H1, "H1", nspin, npol * NMO, npol * NMO);
     utils::check_shape(hij[0], "hij", 1, nIJ);
 
     auto nnz0 = hij[0].nnz(0);
@@ -122,8 +122,8 @@ public:
     auto all = range::all;
     int nwalk  = G.extent(1);
     int nIJ = hij[ispin].extent(1);
-    utils::check(E.shape() == std::array<long,2>{nwalk,3}, "Shape mismatch");
-    utils::check(G.extent(0) == nIJ, "Size mismatch");
+    utils::check_shape(E, "E", nwalk, 3);
+    utils::check_shape(G, "G", nIJ, nwalk);
 
     if( addE1 ) {
       if(ispin == 0) 

@@ -22,6 +22,7 @@
 #include "nda/nda.hpp"                                 
 #include "nda/tensor.hpp"
 #include "utilities/check.hpp"
+#include "utilities/check_shape.hpp"
 #include "utilities/Timer.hpp"
 #include "utilities/mpi_context.h"
 #include "utilities/check_strides.hpp"
@@ -236,7 +237,7 @@ public:
     utils::check(idet >= 0 and idet < PsiC.extent(0), "idet out of bounds:{} ndet:{}",idet, PsiC.extent(0));
 
     utils::check(G.is_contiguous(), "Layout mismatch");
-    utils::check(G.shape() == std::array<long,2>{nwalk,nel[ispin]*npol*NMO}, "Size mismatch");
+    utils::check_shape(G, "G", nwalk, nel[ispin] * npol * NMO);
     memory::array_view<MEM,const ComplexType,3> G3d(std::array<long,3>{nwalk,nel[ispin],npol*NMO},G.data());
 
     E() = ComplexType(0.0);
@@ -542,7 +543,7 @@ private:
     int M      = PsiC.extent(2);
     int NMO    = PsiC.extent(2) / npol;
     int nwalk  = Gc.extent(0);
-    utils::check( Gc.shape() == std::array<long,3>{nwalk,nel[ispin],npol*NMO}, "Shape mismatch");
+    utils::check_shape(Gc, "Gc", nwalk, nel[ispin], npol * NMO);
     int nIJ = n2IJ_energy.extent(0);
     memory::buffered_array<MEM,ComplexType,2> GIJ(nIJ, nwalk);
 
