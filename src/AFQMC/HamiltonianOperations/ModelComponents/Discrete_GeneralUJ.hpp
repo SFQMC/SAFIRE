@@ -200,7 +200,7 @@ private:
 
   // HS operator and 1-body MF subtraction terms depend on timestep
   // and on MF onsite occupations.    
-  // follows addComponent from Hamiltonians/ModelHamOpsGenerator.icc, 
+  // follows build_model_terms from Hamiltonians/ModelHamOpsGenerator.h,
   // but uses correct prefactors, which are now functions of dt*U and nMFJ = <nI +- nJ>   
   // assumes nMF[i] = <c^{+}_i c_i>_MF is the mean-field site occupations. UHF convention for
   // spin ordering (e.g. all up, followed by all down).   
