@@ -148,14 +148,9 @@ memory::const_shared_array<MEM,ComplexType,1> generate_vMF(utils::mpi_context_t<
   const WALKER_TYPES walker_type = wfn.getWalkerType();
   const long nCV = wfn.number_of_cholesky_vectors();
   const nda::array<int,1> field_types = wfn.getFieldTypes();
-  auto is_discrete = [&](long n) {
-    PropagatorTypes p = PropagatorTypes(field_types(n));
-    return p == DiscreteChargePropagator || p == DiscreteSpinPropagator;
-  };
-
   bool discrete_propg = false;
   for(long n = 0; n < field_types.size(); ++n) {
-    if(is_discrete(n)) {
+    if(is_discrete(PropagatorTypes(field_types(n)))) {
       discrete_propg = true;
       break;
     }
@@ -191,7 +186,7 @@ memory::const_shared_array<MEM,ComplexType,1> generate_vMF(utils::mpi_context_t<
       // depending on charge/spin, you should also set imag/real parts to zero
       if(discrete_propg) {
         for(long n = 0; n < field_types.size(); ++n) {
-          if(is_discrete(n)) {
+          if(is_discrete(PropagatorTypes(field_types(n)))) {
             vt(nda::range(n,n+1)) = vMF_discrete(nda::range(n,n+1));
           }
         }

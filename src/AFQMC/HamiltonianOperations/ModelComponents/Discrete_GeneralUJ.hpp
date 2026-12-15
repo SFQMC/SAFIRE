@@ -60,8 +60,7 @@ public:
         SpVn(std::move(vn_)),
         SpVnT(std::move(vnT_))
   {
-    utils::check((propg_type==DiscreteChargePropagator) or
-                 (propg_type==DiscreteSpinPropagator), " Error: Wrong PropagatorTypes argument in Discrete_GeneralUJ. ");      
+    utils::check(is_discrete(propg_type), "Error: Wrong PropagatorTypes argument in Discrete_GeneralUJ.");
     nCV = SpVn.extent(1);
     utils::check(SpVn.extent(0) == SpVnT.extent(1), "Size mismatch");
     utils::check(SpVn.extent(1) == SpVnT.extent(0), "Size mismatch");
@@ -221,8 +220,8 @@ private:
     utils::check_shape(nMF, "nMF", 2 * NMO);
 
     int nIJ = n2IJ.extent(0);
-    RealType sign = (propg_type == DiscreteChargePropagator) ? RealType(1.0) : RealType(-1.0);
-    ComplexType scl = (propg_type == DiscreteChargePropagator?(1.0):ComplexType(0.0,-1.0));
+    RealType sign = is_charge(propg_type) ? 1.0 : -1.0;
+    ComplexType scl = is_charge(propg_type) ? 1.0 : ComplexType(0.0, -1.0);
     int M = NMO;	
     int M2 = walker_type == NONCOLLINEAR ? 2*M : M;
     int Madd = walker_type == NONCOLLINEAR ? M : 0;
@@ -354,7 +353,7 @@ private:
     utils::check(abs(std::imag(nMF_)) < 1e-8, "Error in Discrete_GeneralUJ::get_parameters: imag(nMF) > 0. Should not happen.");
 
     RealType nMF = std::real(nMF_);
-    if(propg_type == DiscreteChargePropagator) {
+    if(is_charge(propg_type)) {
       if(natural_shift) nMF = 1.0;
       utils::check(abs(nMF) >= 0.0, "Error in Discrete_GeneralUJ(charge)::get_parameters: nMF<0.");
       utils::check(abs(nMF) <= 2.0, "Error in Discrete_GeneralUJ(charge)::get_parameters: nMF>2.");
@@ -371,7 +370,7 @@ private:
 
     ComplexType alpha(0.0),n(0.0);
 
-    if(propg_type == DiscreteChargePropagator) {
+    if(is_charge(propg_type)) {
 
       if( abs(nMF-1.0) < 1e-8 ) {
         // n=1 

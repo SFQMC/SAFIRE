@@ -193,17 +193,12 @@ ModelHamOpsGenerator::getHamiltonianOperations_impl(WALKER_TYPES type,
       h5::h5_read_attribute(gn, "hst_type", hst_type);
       std::transform(hst_type.begin(), hst_type.end(), hst_type.begin(), (int (*)(int))tolower);
 
-      int where_(-1);
-      if(hst_type == "continuous_charge") where_ = 0; 
-      else if(hst_type == "continuous_spin") where_ = 1;
-      else if(hst_type == "discrete_charge") where_ = 2; 
-      else if(hst_type == "discrete_spin") where_ = 3;
-      else
-        utils::check(false,base_error + " Unknown hst_type: " + hst_type);
+      PropagatorTypes const hst = to_propagator_type(hst_type);
+      utils::check(hst != UndefinedPropagator, base_error + "Unknown hst_type: " + hst_type);
 
       app_log(1, "Hamiltonian component {} is using Hubbard-Stratonovich transformation type {} or Hubbard U", n, hst_type);
 
-      interactions.push_back({std::move(Uij), where_, false});
+      interactions.push_back({std::move(Uij), hst, false});
     }
     else if( model_type == "hubbard_j" )  
     { 
@@ -218,19 +213,13 @@ ModelHamOpsGenerator::getHamiltonianOperations_impl(WALKER_TYPES type,
       h5::h5_read_attribute(gn, "hst_type", hst_type);
       std::transform(hst_type.begin(), hst_type.end(), hst_type.begin(), (int (*)(int))tolower);
       
-      int where_(-1);
-      if(hst_type == "continuous_charge") where_ = 0; 
-      else if(hst_type == "continuous_spin") where_ = 1; 
-      else if(hst_type == "discrete_charge") { 
-        utils::check(false,base_error + " Discrete HS transformations not allowed with Hubbard_J");
-      } else if(hst_type == "discrete_spin") {
-        utils::check(false,base_error + " Discrete HS transformations not allowed with Hubbard_J");
-      } else 
-        utils::check(false,base_error + " Unknown hst_type: " + hst_type);
-    
+      PropagatorTypes const hst = to_propagator_type(hst_type);
+      utils::check(hst != UndefinedPropagator, base_error + "Unknown hst_type: " + hst_type);
+      utils::check(is_continuous(hst), base_error + "Discrete HS transformations not allowed with Hubbard_J");
+
       app_log(1, "Hamiltonian component {} is using Hubbard-Stratonovich transformation type {} for Hubbard J", n, hst_type);
 
-      interactions.push_back({std::move(Jij), where_, true});
+      interactions.push_back({std::move(Jij), hst, true});
     }
     else
       utils::check(false,base_error + " Unknown model type: " + model_type);

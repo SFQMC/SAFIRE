@@ -55,23 +55,21 @@ struct construct_X_impl
     // X stores vbias at call site
     auto vb_t = stdx::abs(X(iw, m)) > vbias_bound ? X(iw, m) / stdx::abs(X(iw, m)) * vbias_bound : X(iw, m);
 
-    if (project_vbias) {
-      if (Fp == ContinuousSpinPropagator) {
-        vb_t = ComplexType(0.0,stdx::imag(vb_t));
-      } else if (Fp == ContinuousChargePropagator) {
-        vb_t = ComplexType(stdx::real(vb_t),0.0);
+    if(project_vbias && is_continuous(Fp)) {
+      if(is_charge(Fp)) {
+        vb_t = ComplexType(stdx::real(vb_t), 0.0);
+      } else {
+        vb_t = ComplexType(0.0, stdx::imag(vb_t));
       }
     }
 
     // Free projection samples the fields from the unshifted N(0,1), so there is nothing to
     // reweight: both branches below leave HWs at zero.
     ComplexType vdiff = free_projection ? 0.0 : im * (vb_t - vmf_t);
-    if( Fp == ContinuousChargePropagator or
-       Fp == ContinuousSpinPropagator) {
+    if(is_continuous(Fp)) {
       X(iw,m) = probit(RNs(iw,m)) + vdiff;
       arch::atomic_add(&HWs(iw), - vdiff * (X(iw,m) - 0.5 * vdiff));
-    } else if(Fp == DiscreteSpinPropagator or
-           Fp == DiscreteChargePropagator) {
+    } else if(is_discrete(Fp)) {
       auto wp = stdx::abs(stdx::exp(vdiff));
       auto wm = stdx::abs(stdx::exp(-vdiff));
       auto P = wm/(wp+wm);
