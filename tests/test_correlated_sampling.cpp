@@ -64,6 +64,9 @@ AFQMCParameters stage_params(int nwalk, std::optional<CorrelatedSamplingParamete
                                             .hamiltonian  = std::string{"ham"},
                                             .steps = 60, .equilibration_steps = 10,
                                             .timestep = 0.01, .num_walkers = nwalk}};
+  // the sparse 1-body propagator drops elements below 1e-8, so a timed dense/sparse choice could give the systems
+  // different propagators
+  params.execute[0].propagator                  = PropagatorParameters{.denseP1 = true};
   params.execute[0].population_control_interval = 1;
   params.execute[0].measure_interval            = 1;
   params.execute[0].correlated_sampling         = std::move(cs);
