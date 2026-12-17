@@ -224,10 +224,8 @@ private:
 
     int nIJ = n2IJ.extent(0);
     RealType sign = is_charge(propg_type) ? 1.0 : -1.0;
-    ComplexType scl = is_charge(propg_type) ? 1.0 : ComplexType(0.0, -1.0);
     int M = NMO;	
     int M2 = walker_type == NONCOLLINEAR ? 2*M : M;
-    int Madd = walker_type == NONCOLLINEAR ? M : 0;
 
     nda::array<ComplexType,1> hMF_h(nIJ, ComplexType(0.0));
 
@@ -237,73 +235,36 @@ private:
       // save parameters to avoid excessive recalculation
       std::vector<std::tuple<RealType,RealType,ComplexType,ComplexType>> params; 
 
-      // opposite spin terms
+      // the position of the density n_a of spin-orbital a in n2IJ
+      auto density = [&](long a) { return IJ2n[a * M2 + a % M2]; };
+      // the field alpha (n_a + sign n_b) of Uij n_a n_b, with mean-field occupation nMF[a] + sign nMF[b]
       int nFields = 0;
-      for(long i=0; i<M; ++i) {
-        for(long p=U1.row_begin(i); p<U1.row_end(i); ++p) {
-          auto Uij = U1.values(p);
+      auto add_field = [&](ValueType Uij, long a, long b) {
+        auto [alpha, n_ab, nMF_ab] = get_parameters(dt, Uij, nMF[a] + sign * nMF[b], natural_shift, params);
+        auto na = density(a);
+        auto nb = density(b);
+        vMF[nFields] = alpha * nMF_ab;
+        hMF_h[na] += sign * Uij * n_ab;
+        hMF_h[nb] += Uij * n_ab;
+        VnT[nFields][na] += alpha;
+        VnT[nFields++][nb] += sign * alpha;
+      };
+
+      // the fields in the order of build_model_terms, which put into U1 and U2 only entries it made fields of
+      for(long i = 0; i < M; ++i) {
+        for(long p = U1.row_begin(i); p < U1.row_end(i); ++p) {
           long j = U1.columns(p);
-          if( std::abs(Uij) < 1e-6 ) continue;
-          if( i > j ) continue;
-          // add i up/j dn term 
-          long I_ = i*M2+i;           // (i up, i up)
-          auto nI = IJ2n[I_];
-          long J_ = (j+M)*M2+j+Madd;  // (j dn, j dn)
-          auto nJ = IJ2n[J_];
-          auto nMF_ij = ComplexType(nMF[i]) + sign*ComplexType(nMF[j+M]); 
-          auto [alpha,n_ij,nMF_ij_c] = get_parameters(dt,Uij,nMF_ij,natural_shift,params);
-          vMF[nFields] = alpha * scl * nMF_ij_c; 
-          hMF_h[nI] += sign*Uij*n_ij;
-          hMF_h[nJ] += Uij*n_ij;
-          VnT[nFields][nI] += alpha * scl; 
-          VnT[nFields++][nJ] += sign * alpha * scl; 
-          if( i != j ) {
-          // add i dn/j up term 
-          I_ = (i+M)*M2+i+Madd;      // (i dn, i dn)
-          nI = IJ2n[I_];
-          J_ = j*M2+j;               // (j up, j up)
-          nJ = IJ2n[J_];
-          nMF_ij = ComplexType(nMF[i+M]) + sign*ComplexType(nMF[j]); 
-          std::tie(alpha,n_ij,nMF_ij_c) = get_parameters(dt,Uij,nMF_ij,natural_shift,params);
-          vMF[nFields] = alpha * scl * nMF_ij_c; 
-          hMF_h[nI] += sign*Uij*n_ij;
-          hMF_h[nJ] += Uij*n_ij;
-          VnT[nFields][nI] += alpha * scl; 
-          VnT[nFields++][nJ] += sign * alpha * scl; 
+          add_field(U1.values(p), i, j + M);
+          if(i != j) {
+            add_field(U1.values(p), i + M, j);
           }
         }
       }
-      // same spin terms
-      for(long i=0; i<M; ++i) {
-        for(long p=U2.row_begin(i); p<U2.row_end(i); ++p) {
-          auto Uij = U2.values(p);
+      for(long i = 0; i < M; ++i) {
+        for(long p = U2.row_begin(i); p < U2.row_end(i); ++p) {
           long j = U2.columns(p);
-          if( std::abs(Uij) < 1e-6 ) continue;
-          if( i >= j ) continue;
-          // add up/up term 
-          long I_ = i*M2+i;      // (i up, i up)
-          auto nI = IJ2n[I_];
-          long J_ = j*M2+j;      // (j up, j up)
-          auto nJ = IJ2n[J_];
-          auto nMF_ij = ComplexType(nMF[i]) + sign*ComplexType(nMF[j+M]); 
-          auto [alpha,n_ij,nMF_ij_c] = get_parameters(dt,Uij,nMF_ij,natural_shift,params);
-          vMF[nFields] = alpha * scl * nMF_ij_c; 
-          hMF_h[nI] += sign*Uij*n_ij; 
-          hMF_h[nJ] += Uij*n_ij; 
-          VnT[nFields][nI] += alpha * scl; 
-          VnT[nFields++][nJ] += sign * alpha * scl; 
-          // add dn/dn term 
-          I_ = (i+M)*M2+i+Madd;      // (i dn, i dn)
-          nI = IJ2n[I_];
-          J_ = (j+M)*M2+j+Madd;      // (j dn, j dn)
-          nJ = IJ2n[J_];
-          nMF_ij = ComplexType(nMF[i+M]) + sign*ComplexType(nMF[j]); 
-          std::tie(alpha,n_ij,nMF_ij_c) = get_parameters(dt,Uij,nMF_ij,natural_shift,params);
-          vMF[nFields] = alpha * scl * nMF_ij_c; 
-          hMF_h[nI] += sign*Uij*n_ij;
-          hMF_h[nJ] += Uij*n_ij;
-          VnT[nFields][nI] += alpha * scl; 
-          VnT[nFields++][nJ] += sign * alpha * scl; 
+          add_field(U2.values(p), i, j);
+          add_field(U2.values(p), i + M, j + M);
         }
       }
 
@@ -336,152 +297,70 @@ private:
     hMF = memory::share_from_root(*mpi, [&] { return memory::to_memory_space<MEM>(std::move(hMF_h)); });
   }
 
+  // The coupling alpha of the discrete field of U n_a n_b, over O = n_a + sign n_b, and the shift n of its one-body
+  // counterterm, for the mean-field occupation nMF_ of O. O takes the values c - 1, c and c + 1, with c = 1 for
+  // charge and c = 0 for spin. ½ Σ_x e^{iαx(O - nMF)} = cos(α (O - nMF)) is e^{-dt U n_a n_b} up to a one-body term
+  // and a constant if, with μ = |nMF - c|,
+  //   cos(α (1 + μ)) cos(α (1 - μ)) / cos²(α μ) = e^{-sign dt U}.
+  // That has closed forms for μ = 0 and μ = 1, and is bisected between them otherwise. alpha is real for sign U > 0
+  // and imaginary for sign U < 0. tol bounds the parts that have to vanish, and how close μ has to be to 0 or 1.
   // not sure if these equations hold for complex U (actual non-zero complex part...)
   template<typename T>
-  std::tuple<ComplexType,ComplexType,ComplexType> get_parameters(double dt, ValueType U_, T nMF_, 
-      bool natural_shift, std::vector<std::tuple<RealType,RealType,ComplexType,ComplexType>> &params)
-  {
-    using std::log;
-    using std::cos;
-    using std::acos;
-    using std::cosh;
-    using std::abs;
-    using std::sqrt;
-    using std::get;
-    using math::bisect;
+  std::tuple<ComplexType, ComplexType, ComplexType>
+  get_parameters(double dt, ValueType U_, T nMF_, bool natural_shift,
+                 std::vector<std::tuple<RealType, RealType, ComplexType, ComplexType>>& params, double tol = 1e-8) {
     constexpr double bisect_tol      = 1e-12;
     constexpr int    bisect_max_iter = 300;
-    utils::check(abs(U_) > 1e-8, "Error in Discrete_GeneralUJ::get_parameters: U==0.");
-    utils::check(abs(std::imag(U_)) < 1e-8, "Error in Discrete_GeneralUJ::get_parameters: imag(U) > 0 not yet allowed.");
-    utils::check(abs(std::imag(nMF_)) < 1e-8, "Error in Discrete_GeneralUJ::get_parameters: imag(nMF) > 0. Should not happen.");
+    utils::check(std::abs(U_) > tol, "Error in Discrete_GeneralUJ::get_parameters: U==0.");
+    utils::check(std::abs(std::imag(U_)) < tol, "Error in Discrete_GeneralUJ::get_parameters: imag(U) > 0 not yet allowed.");
+    utils::check(std::abs(std::imag(nMF_)) < tol, "Error in Discrete_GeneralUJ::get_parameters: imag(nMF) > 0. Should not happen.");
 
-    RealType nMF = std::real(nMF_);
-    if(is_charge(propg_type)) {
-      if(natural_shift) nMF = 1.0;
-      utils::check(abs(nMF) >= 0.0, "Error in Discrete_GeneralUJ(charge)::get_parameters: nMF<0.");
-      utils::check(abs(nMF) <= 2.0, "Error in Discrete_GeneralUJ(charge)::get_parameters: nMF>2.");
-    } else {
-      if(natural_shift) nMF = 0.0;
-      utils::check(abs(nMF) <= 1.0, "Error in Discrete_GeneralUJ(spin)::get_parameters: abs(nMF)>1.");
-    }
+    RealType const sign = is_charge(propg_type) ? 1.0 : -1.0;
+    RealType const center = is_charge(propg_type) ? 1.0 : 0.0;
+    RealType const nMF = natural_shift ? center : std::real(nMF_);
+    RealType const nu = nMF - center;
+    RealType const mu = std::abs(nu);
+    utils::check(mu <= 1.0 + tol, "Error in Discrete_GeneralUJ::get_parameters: nMF = {} is out of range.", nMF);
     // just keep real part for now... Not sure what to do otherwise
-    RealType Ud = std::real(U_);
-    // look in table
-    for( auto& v : params )
-      if( (abs(Ud-get<0>(v)) < 1e-4) and (abs(nMF-get<1>(v)) < 1e-4) ) 
-	      return std::make_tuple(get<2>(v),get<3>(v),ComplexType(nMF));
+    RealType const Ud = std::real(U_);
+    for(auto const& [U_known, nMF_known, alpha_known, n_known] : params) {
+      if(std::abs(Ud - U_known) < 1e-4 && std::abs(nMF - nMF_known) < 1e-4) {
+        return {alpha_known, n_known, nMF};
+      }
+    }
 
-    ComplexType alpha(0.0),n(0.0);
-
-    if(is_charge(propg_type)) {
-
-      if( abs(nMF-1.0) < 1e-8 ) {
-        // n=1 
-        alpha = acos( exp( -ComplexType(dt)*0.5*ComplexType(Ud) ) );   	
-      } else if((abs(nMF) < 1e-8) or (abs(nMF-2.0) < 1e-8)) {
-        // n=0/2 
-        alpha = acos( sqrt( 1.0 / ( 2.0 - exp( -ComplexType(dt)*ComplexType(Ud) ) ) ) );   	
-      } else {	
-        // generic case
-
-        double Ud_ = double(Ud);
-        ComplexType a0_c = acos( sqrt( 1.0 / ( 2.0 - exp( -dt*ComplexType(Ud_) ) ) ) );
-        ComplexType a1_c = acos( exp( -dt*0.5*ComplexType(Ud_) ) );
-        double n_ = (nMF < RealType(1.0)) ? double(nMF) : 2.0-double(nMF) ; 
-        if(Ud < 0.0) {
-          // alpha is imag 
-          // just checking
-          if( (std::abs(std::real(a0_c)) > 1e-8) or (std::abs(std::real(a1_c)) > 1e-8) )   	
-            utils::check(false," Error in Discrete_GeneralUJ::get_parameters: Unexpected value. Report problem.");
-          double a0 = std::imag(a0_c); 
-          double a1 = std::imag(a1_c); 
-          auto f = [&](double a)
-          {
-            ComplexType c = cos(ComplexType(0.0,a)*(1.0-n_));
-            return exp(-1.0*dt*Ud_) - std::real(cos(ComplexType(0.0,a)*(2.0-n_)) * cos(ComplexType(0.0,a)*n_) / (c*c));
-          };
-          // [a1,a0] should bracket the root and f(a) should be monotonically increasing
-          auto root = bisect(f,std::min(a0,a1),std::max(a0,a1),bisect_tol,bisect_max_iter);
-          utils::check(root.converged,"Error in Discrete_GeneralUJ::get_parameters: Problems bracketing root.");
-          alpha = ComplexType(0.0,RealType(root.lower));
-        } else {
-          // alpha is real
-          if( (std::abs(std::imag(a0_c)) > 1e-8) or (std::abs(std::imag(a1_c)) > 1e-8) )   	
-            utils::check(false," Error in Discrete_GeneralUJ::get_parameters: Unexpected value. Report problem.");
-          double a0 = std::real(a0_c); 
-          double a1 = std::real(a1_c); 
-          auto f = [&](double a)
-          {
-            double c = cos(a*(1.0-n_));
-                  return exp(-1.0*dt*Ud_) - cos(a*(2.0-n_)) * cos(a*n_) / (c*c);
-          }; 
-          // [a0,a1] should bracket the root and f(a) should be monotonically increasing
-          auto root = bisect(f,std::min(a0,a1),std::max(a0,a1),bisect_tol,bisect_max_iter);
-          utils::check(root.converged,"Error in Discrete_GeneralUJ::get_parameters: Problems bracketing root.");
-          alpha = ComplexType(RealType(root.lower));
-        }
-      }	
-        utils::check(abs(cos(alpha*(1.0-nMF))) > 1e-8, 
-                    "Error in Discrete_GeneralUJ::get_parameters: cosh(a*(1-n) == 0.0)");
-        n = 1.0 - log( cos(alpha*nMF) / cos(alpha*(2.0-nMF)) ) / (2.0*ComplexType(RealType(dt))*ComplexType(Ud)); 
-
+    // the closed forms, cos α = e^{-sign dt U / 2} for μ = 0 and cos² α = 1 / (2 - e^{-sign dt U}) for μ = 1. acos
+    // takes the complex branch for arguments above 1: acos(x) = -i acosh(x).
+    double const target = std::exp(-sign * dt * Ud);
+    ComplexType const alpha0 = std::acos(ComplexType(std::exp(-sign * dt * 0.5 * Ud)));
+    ComplexType const alpha1 = std::acos(std::sqrt(ComplexType(1.0 / (2.0 - target))));
+    ComplexType alpha;
+    if(mu < tol) {
+      alpha = alpha0;
+    } else if(std::abs(mu - 1.0) < tol) {
+      alpha = alpha1;
     } else {
-
-      if( (abs(nMF-1.0) < 1e-8) or (abs(nMF+1.0) < 1e-8) ) {
-        // n=1/-1 
-        alpha = acosh( sqrt( 1.0 / ( 2.0 - exp( ComplexType(RealType(dt))*ComplexType(Ud) ) ) ) );   	
-      } else if(abs(nMF) < 1e-8) {
-        // n=0 
-        alpha = acosh( exp( ComplexType(RealType(dt))*0.5*ComplexType(Ud) ) );  
-      } else {	
-	      // generic case
-        double Ud_ = double(Ud);
-        ComplexType a0_c = acosh( sqrt( 1.0 / ( 2.0 - exp( dt*ComplexType(Ud_) ) ) ) );
-        ComplexType a1_c = acosh( exp( dt*0.5*ComplexType(Ud_) ) );
-	      double n_ = double(abs(nMF)); 
-        if(Ud < 0.0) {
-	        // alpha is imag 
-	        // just checking
-          if( (std::abs(std::real(a0_c)) > 1e-8) or (std::abs(std::real(a1_c)) > 1e-8) )   	
-            utils::check(false," Error in Discrete_GeneralUJ::get_parameters: Unexpected value. Report problem.");
-          double a0 = std::imag(a0_c); 
-          double a1 = std::imag(a1_c); 
-          auto f = [&](double a)
-          {
-            ComplexType c = cosh(ComplexType(0.0,a)*n_);
-            return exp(dt*Ud_) - std::real(cosh(ComplexType(0.0,a)*(1.0-n_)) * cosh(ComplexType(0.0,a)*(1.0+n_)) / (c*c));
-          };
-          // [a1,a0] should bracket the root and f(a) should be monotonically increasing
-          auto root = bisect(f,std::min(a0,a1),std::max(a0,a1),bisect_tol,bisect_max_iter);
-          utils::check(root.converged,"Error in Discrete_GeneralUJ::get_parameters: Problems bracketing root.");
-          alpha = ComplexType(0.0,RealType(root.lower));
-        } else {
-          // alpha is real
-          if( (std::abs(std::imag(a0_c)) > 1e-8) or (std::abs(std::imag(a1_c)) > 1e-8) )   	
-            utils::check(false," Error in Discrete_GeneralUJ::get_parameters: Unexpected value. Report problem.");
-          double a0 = std::real(a0_c); 
-          double a1 = std::real(a1_c); 
-          auto f = [&](double a)
-	        {
-            double c = cosh(a*n_);
-                  return exp(dt*Ud_) - cosh(a*(1.0-n_)) * cosh(a*(1.0+n_)) / (c*c);
-          }; 
-          // [a0,a1] should bracket the root and f(a) should be monotonically increasing
-          auto root = bisect(f,std::min(a0,a1),std::max(a0,a1),bisect_tol,bisect_max_iter);
-          utils::check(root.converged,"Error in Discrete_GeneralUJ::get_parameters: Problems bracketing root.");
-          alpha = ComplexType(RealType(root.lower));
-        }
-
-      }	
-      utils::check(abs(cosh(alpha*(1.0-nMF))) > 1e-8, 
-                   "Error in Discrete_GeneralUJ::get_parameters: cosh(a*(1-n) == 0.0)");
-      n = log(cosh(alpha*(1.0+nMF)) / cosh(alpha*(1.0-nMF))) / (2.0*ComplexType(RealType(dt))*ComplexType(Ud)); 
-
-    }	
-    app_log(1," Discrete Propagator parameter: dt={}, U={}, nMF={}, alpha={}, n={}",dt,double(Ud),
-		double(nMF),alpha,n);
-    params.emplace_back(std::make_tuple(Ud,nMF,alpha,n));	
-    return std::make_tuple(alpha,n,ComplexType(nMF));
+      // bisection over |alpha| along the ray of the closed forms, the real or the imaginary axis
+      ComplexType const dir = alpha0 / std::abs(alpha0);
+      utils::check(std::abs(std::imag(alpha1 / dir)) <= tol,
+                   "Error in Discrete_GeneralUJ::get_parameters: Unexpected value. Report problem.");
+      auto f = [&](double a) {
+        ComplexType const c = std::cos(a * mu * dir);
+        return target - std::real(std::cos(a * (1.0 + mu) * dir) * std::cos(a * (1.0 - mu) * dir) / (c * c));
+      };
+      double const x0 = std::abs(alpha0);
+      double const x1 = std::abs(alpha1);
+      auto root = math::bisect(f, std::min(x0, x1), std::max(x0, x1), bisect_tol, bisect_max_iter);
+      utils::check(root.converged, "Error in Discrete_GeneralUJ::get_parameters: Problems bracketing root.");
+      alpha = root.lower * dir;
+    }
+    utils::check(std::abs(std::cos(alpha * (1.0 - nu))) > tol,
+                 "Error in Discrete_GeneralUJ::get_parameters: cos(alpha*(1-nu)) == 0.");
+    ComplexType const n =
+        center - sign * (std::log(std::cos(alpha * (1.0 + nu)) / std::cos(alpha * (1.0 - nu))) / (2.0 * dt * Ud));
+    app_log(1, " Discrete Propagator parameter: dt={}, U={}, nMF={}, alpha={}, n={}", dt, Ud, nMF, alpha, n);
+    params.emplace_back(Ud, nMF, alpha, n);
+    return {alpha, n, nMF};
   }
 };
 
