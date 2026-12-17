@@ -46,6 +46,7 @@
 #include "AFQMC/HamiltonianOperations/ModelHamOps.hpp"
 #include "AFQMC/HamiltonianOperations/Real3IndexFactorization.hpp"
 #include "AFQMC/HamiltonianOperations/THCOps.hpp"
+#include "AFQMC/HamiltonianOperations/detail/one_body.hpp"
 #include "AFQMC/Hamiltonians/ModelHamOpsGenerator.h"
 #include "AFQMC/parameters.hpp"
 #include "numerics/shared_array/const_shared_array.hpp"
@@ -595,10 +596,9 @@ HamiltonianOperations<MEM> build_kpthc(
 }
 
 /// ModelHamOps for the 2D Hubbard model, onsite-U through the continuous-charge
-/// HS. The intrinsic one-body matrix is built in its native spin layout and
-/// converted to the walker layout via the same closed/collinear/noncollinear
-/// sparse promotions used by ModelHamOpsGenerator::spin_to_walker_type. CLOSED
-/// walkers are not supported by Model Hamiltonians and must not reach here.
+/// HS. The intrinsic one-body matrix goes through the sparse broadcast_one_body as
+/// a ModelHamiltonian file's tij would. CLOSED walkers are not supported by Model
+/// Hamiltonians and must not reach here.
 template<MEMORY_SPACE MEM>
 HamiltonianOperations<MEM> build_modelhamops(
     std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
@@ -610,62 +610,12 @@ HamiltonianOperations<MEM> build_modelhamops(
                "build_modelhamops: Model Hamiltonians do not support CLOSED walkers.");
 
   auto Psi = build_trial_orbitals(s);
-  auto h   = base_hopping(s);
 
-  // Build the intrinsic one-body matrix in its native sparse layout.
-  csrM hij_walker = [&]() -> csrM {
-    if(s.h_symmetry == CLOSED) {
-      csrM hc({long(NMO), long(NMO)}, NMO);
-      for(long i = 0; i < NMO; ++i) {
-        for(long j = 0; j < NMO; ++j) {
-          if(std::abs(h(i, j)) > 1e-12) {
-            hc.add({int(i), int(j)}, h(i, j));
-          }
-        }
-      }
-      hc.remove_empty_spaces();
-      if(s.walker_type == COLLINEAR) {
-        return math::sparse::closed_to_collinear(hc);
-      }
-      return math::sparse::closed_to_noncollinear(hc);
-    } else if(s.h_symmetry == COLLINEAR) {
-      // (2*NMO, NMO): alpha rows [0,NMO), beta rows [NMO,2NMO) with +dz Zeeman.
-      csrM hcol({long(2 * NMO), long(NMO)}, NMO);
-      for(long i = 0; i < NMO; ++i) {
-        for(long j = 0; j < NMO; ++j) {
-          if(std::abs(h(i, j)) > 1e-12) {
-            hcol.add({int(i), int(j)}, h(i, j));
-            hcol.add({int(NMO + i), int(j)}, h(i, j));
-          }
-        }
-      }
-      for(long i = 0; i < NMO; ++i) {
-        hcol.add({int(NMO + i), int(i)}, s.dz);
-      }
-      hcol.remove_empty_spaces();
-      if(s.walker_type == COLLINEAR) {
-        return hcol;
-      }
-      return math::sparse::collinear_to_noncollinear(hcol);
-    } else { // NONCOLLINEAR intrinsic: (2*NMO, 2*NMO), diag blocks=h, off-diag=hx*I
-      csrM hnc({long(2 * NMO), long(2 * NMO)}, 2 * NMO);
-      for(int p = 0; p < 2; ++p) {
-        for(long i = 0; i < NMO; ++i) {
-          for(long j = 0; j < NMO; ++j) {
-            if(std::abs(h(i, j)) > 1e-12) {
-              hnc.add({int(p * NMO + i), int(p * NMO + j)}, h(i, j));
-            }
-          }
-        }
-      }
-      for(long i = 0; i < NMO; ++i) {
-        hnc.add({int(i), int(NMO + i)}, s.hx);
-        hnc.add({int(NMO + i), int(i)}, s.hx);
-      }
-      hnc.remove_empty_spaces();
-      return hnc;
-    }
-  }();
+  // the intrinsic one-body matrix in the stored tij layout: (NMO, NMO), (2*NMO, NMO) or (2*NMO, 2*NMO)
+  auto const hij = build_hij_intrinsic(s);
+  nda::array<RealType, 2> const tij = nda::real(nda::reshape(hij, hij.extent(0) * hij.extent(1), hij.extent(2)));
+  auto const hij_walker =
+      broadcast_one_body(math::sparse::to_csr<HOST_MEMORY, int, int>(tij), s.h_symmetry, s.walker_type);
 
   // Onsite Hubbard U, the same for COLLINEAR and NONCOLLINEAR walkers.
   csrM U({NMO, NMO}, 1);
@@ -674,14 +624,6 @@ HamiltonianOperations<MEM> build_modelhamops(
   }
   std::vector<ModelInteraction<RealType>> interactions;
   interactions.push_back({std::move(U), ContinuousChargePropagator, ModelInteractionKind::U1});
-  auto terms = build_model_terms(s.walker_type, hij_walker, interactions);
-  utils::check(terms.fields.size() == 1, "Expected exactly one ModelComponent for onsite Hubbard U.");
-
-  auto ET = make_sparse_energy<MEM, /*REAL=*/true>(mpi, s.walker_type, std::move(terms.energy), 0.0);
-  // shift_1body puts the -U/2 diagonal counterterm into H1, matching the Real3 / THC / KP* convention
-  std::vector<ModelComponent<MEM, /*REAL=*/true>> Hams;
-  Hams.push_back(make_model_component<MEM, /*REAL=*/true>(mpi, s.walker_type, std::move(terms.fields[0]),
-                                                          /*shift_1body=*/true));
 
   // PsiC(1, wns, wnp*NMO, walker_nup): per-(spin,block) Slater matrices.
   int wns = s.walker_nspin();
@@ -697,10 +639,10 @@ HamiltonianOperations<MEM> build_modelhamops(
     PsiC_h(0, 0, range(wnp * NMO), range(s.walker_nel())) = Psi;
   }
 
-  return HamiltonianOperations<MEM>(ModelHamOps<MEM, /*REAL=*/true>(
-      mpi, s.walker_type, s.walker_nup(), s.walker_ndown(),
-      detail::to_const_shared<MEM>(mpi, PsiC_h),
-      std::move(ET), std::move(terms.n2IJ_energy), std::move(Hams), std::move(terms.n2IJ)));
+  // shift_1body puts the -U/2 diagonal counterterm into H1, matching the Real3 / THC / KP* convention
+  return HamiltonianOperations<MEM>(make_model_ham_ops<MEM, /*REAL=*/true>(
+      mpi, s.walker_type, s.walker_nup(), s.walker_ndown(), detail::to_const_shared<MEM>(mpi, PsiC_h),
+      build_model_terms(s.walker_type, hij_walker, interactions), 0.0, /*shift_1body=*/true));
 }
 
 // ============================================================================

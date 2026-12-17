@@ -24,6 +24,7 @@
 
 #include <array>
 #include <bit>
+#include <format>
 #include <optional>
 #include <random>
 #include <string>
@@ -97,19 +98,6 @@ FockVector slater_state(nda::array<ComplexType, 2> const& Phi) {
     v = w;
   }
   return v;
-}
-
-// <psi| ops |phi> / <psi|phi>
-ComplexType mixed(FockVector const& psi, std::vector<Op> const& ops, FockVector const& phi) {
-  ComplexType num = 0.0;
-  ComplexType den = 0.0;
-  for(unsigned s = 0; s < DIM; ++s) {
-    den += std::conj(psi(s)) * phi(s);
-    if(auto r = apply_ops(ops, s)) {
-      num += std::conj(psi(r->second)) * r->first * phi(s);
-    }
-  }
-  return num / den;
 }
 
 // <psi| H |phi> / <psi|phi>
@@ -298,7 +286,7 @@ FockMatrix hs_operator(ModelTerms<ValueType> const& terms, WALKER_TYPES type) {
 
 // E1 and the two-body energy of the energy matrices for G(a, b) = <c^dagger_a c_b>, contracted as SparseEnergy and
 // ModelHamOps do: g^T VJ g + g^T VX g per spin, and g_dn^T VJ[2] g_up across spins for collinear walkers. The
-// energy index set is i * M + j in both collinear spin blocks.
+// energy index set is the propagation one restricted to the spin block s, i * M + j in both collinear blocks.
 template<typename ValueType>
 nda::array<ComplexType, 1> wick_energy(ModelTerms<ValueType> const& terms, WALKER_TYPES type,
                                        nda::array<ComplexType, 2> const& G) {
@@ -308,12 +296,8 @@ nda::array<ComplexType, 1> wick_energy(ModelTerms<ValueType> const& terms, WALKE
   nda::array<ComplexType, 2> g(nspin, nIJ);
   for(long s = 0; s < nspin; ++s) {
     for(long n = 0; n < nIJ; ++n) {
-      long const IJ = terms.n2IJ_energy(n);
-      if(type == COLLINEAR) {
-        g(s, n) = G(s * M + IJ / M, s * M + IJ % M);
-      } else {
-        g(s, n) = G(IJ / NSO, IJ % NSO);
-      }
+      auto const [a, b] = propagation_pair(type, s * M * M + terms.n2IJ_energy(n));
+      g(s, n) = G(a, b);
     }
   }
   auto bilinear = [&](model_csr<ValueType> const& V, long s, long t) {
@@ -371,7 +355,9 @@ void check_model_terms(std::vector<Component> const& components, Couplings const
   nda::array<ComplexType, 2> G(NSO, NSO);
   for(long a = 0; a < NSO; ++a) {
     for(long b = 0; b < NSO; ++b) {
-      G(a, b) = mixed(psi, {cdag(a), c(b)}, phi);
+      FockMatrix rho = zero_operator();
+      add_operator(rho, 1.0, {cdag(a), c(b)});
+      G(a, b) = mixed(psi, rho, phi);
     }
   }
   nda::array<ComplexType, 1> const E_ref{mixed(psi, H1, phi), mixed(psi, H2, phi)};
@@ -382,9 +368,6 @@ void check_model_terms(std::vector<Component> const& components, Couplings const
 
 TEST_CASE("model_terms: two-site two-band Hubbard-Kanamori", "[model_hamiltonian]")
 {
-  std::array<char const*, 4> const hst_names{"continuous_charge", "continuous_spin", "discrete_charge",
-                                             "discrete_spin"};
-
   struct Case {
     std::string name;
     std::vector<Component> components;
@@ -394,7 +377,7 @@ TEST_CASE("model_terms: two-site two-band Hubbard-Kanamori", "[model_hamiltonian
   std::vector<Case> cases;
   for(auto hu : all_propagator_types) {
     for(auto hj : {ContinuousChargePropagator, ContinuousSpinPropagator}) {
-      cases.push_back({std::string("U, U1, U2 ") + hst_names[hu] + ", J " + hst_names[hj],
+      cases.push_back({std::format("U, U1, U2 {}, J {}", propagator_type_name(hu), propagator_type_name(hj)),
                        {{.hst = hu, .onsite = true, .U1 = true, .U2 = true}, {.hst = hj, .J = true}},
                        {1.0, 1.0, 1.0, 1.0}});
     }

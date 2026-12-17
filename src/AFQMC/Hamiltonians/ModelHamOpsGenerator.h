@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "IO/app_loggers.h"
+#include "utilities/check_shape.hpp"
 #include "utilities/mpi_context.h"
 
 #include "AFQMC/config.h"
@@ -264,7 +265,8 @@ model_energy_terms(WALKER_TYPES type, model_csr<ValueType> const& hij, model_csr
   return {std::move(n2IJ), std::move(terms)};
 }
 
-// The energy matrices and HS fields of a model Hamiltonian; hij is its one-body term in the walker layout.
+// The energy matrices and HS fields of a model Hamiltonian; hij is its one-body term in the walker layout, (2M, M) for
+// COLLINEAR and (2M, 2M) for NONCOLLINEAR walkers (see the sparse broadcast_one_body).
 template<typename ValueType>
 ModelTerms<ValueType> build_model_terms(WALKER_TYPES type, model_csr<ValueType> const& hij,
                                         std::vector<ModelInteraction<ValueType>> const& interactions) {
@@ -391,6 +393,8 @@ ModelTerms<ValueType> build_model_terms(WALKER_TYPES type, model_csr<ValueType> 
   return terms;
 }
 
+namespace detail {
+
 template<MEMORY_SPACE MEM, bool REAL, typename ValueType>
 SparseEnergy<MEM, REAL> make_sparse_energy(std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
                                            WALKER_TYPES type, ModelEnergyTerms<ValueType>&& terms, RealType E0) {
@@ -427,6 +431,25 @@ ModelComponent<MEM, REAL> make_model_component(std::shared_ptr<utils::mpi_contex
   }
   return ModelComponent<MEM, REAL>(Discrete_GeneralUJ<MEM, REAL>(mpi, type, fields.ptype, std::move(h0_dev), SpVn,
                                                                  fields.VnT, fields.U1, fields.U2, shift_1body));
+}
+
+} // namespace detail
+
+// The ModelHamOps of the model terms, with the trial determinants PsiC(det, spin, orbital, electron) and the
+// constant energy E0. shift_1body puts the one-body terms of the fields into the one-body propagator.
+template<MEMORY_SPACE MEM, bool REAL, typename ValueType>
+ModelHamOps<MEM, REAL> make_model_ham_ops(std::shared_ptr<utils::mpi_context_t<mpi3::communicator>> mpi,
+                                          WALKER_TYPES type, int nel_up, int nel_dn,
+                                          memory::const_shared_array<MEM, ComplexType, 4> PsiC,
+                                          ModelTerms<ValueType> terms, RealType E0, bool shift_1body) {
+  auto ET = detail::make_sparse_energy<MEM, REAL>(mpi, type, std::move(terms.energy), E0);
+  std::vector<ModelComponent<MEM, REAL>> Hams;
+  Hams.reserve(terms.fields.size());
+  for(auto& fields : terms.fields) {
+    Hams.emplace_back(detail::make_model_component<MEM, REAL>(mpi, type, std::move(fields), shift_1body));
+  }
+  return ModelHamOps<MEM, REAL>(mpi, type, nel_up, nel_dn, std::move(PsiC), std::move(ET),
+                                std::move(terms.n2IJ_energy), std::move(Hams), std::move(terms.n2IJ));
 }
 
 class ModelHamOpsGenerator

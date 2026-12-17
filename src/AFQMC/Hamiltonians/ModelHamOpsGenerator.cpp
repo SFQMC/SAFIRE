@@ -24,6 +24,7 @@
 #include "numerics/sparse/sparse.hpp"
 #include "numerics/shared_array/const_shared_array.hpp"
 #include "AFQMC/Hamiltonians/hdf5_helpers.hpp"
+#include "AFQMC/HamiltonianOperations/detail/one_body.hpp"
 
 #include "ModelHamOpsGenerator.h"
 //#include "AFQMC/HamiltonianOperations/ModelComponents/ModelComponent.hpp"
@@ -37,45 +38,6 @@ namespace afqmc
 
 namespace detail
 {
-template<class csrM>
-csrM spin_to_walker_type(int NMO, WALKER_TYPES type, std::string stype, csrM& hij)
-{
-  std::string base_error("Error in ModelHamOpsGenerator::spin_to_walker_type(...): ");
-  if(stype == "closed") {
-    utils::check_shape(hij, "one_body::tij", NMO, NMO);
-    if(type == CLOSED) {
-      utils::check(false," Error: Model Hamiltonians not allowed with CLOSED walkers. ");
-    } else if(type == COLLINEAR) {
-      return math::sparse::closed_to_collinear(hij);
-    } else if(type == NONCOLLINEAR) {
-      return math::sparse::closed_to_noncollinear(hij);
-    } else {
-      utils::check(false,base_error + " Bad Walker Type!");
-    }
-  } else if(stype == "collinear") {
-    utils::check_shape(hij, "one_body::tij", 2*NMO, NMO);
-    if(type == CLOSED) {
-      utils::check(false," Error: Model Hamiltonians not allowed with CLOSED walkers. ");
-    } else if(type == COLLINEAR) {
-      return hij;
-    } else if(type == NONCOLLINEAR) {
-      return math::sparse::collinear_to_noncollinear(hij);
-    } else {
-      utils::check(false,base_error + " Bad Walker Type!");
-    }
-  } else if(stype == "noncollinear") {
-    utils::check_shape(hij, "one_body::tij", 2*NMO, 2*NMO);
-    if(type == NONCOLLINEAR) {
-      return hij;
-    } else { 
-      utils::check(false,base_error + " Bad Walker Type!");
-    }
-  } else {
-    utils::check(false,base_error + " Unknown spin_type: " + stype);
-  }
-  return hij;
-}
-
 // ModelComponent_0, ModelComponent_1, ... are numbered without gaps, so the count is where they stop
 inline long count_model_components(h5::group mgrp) {
   long n = 0;
@@ -162,10 +124,8 @@ ModelHamOpsGenerator::getHamiltonianOperations_impl(WALKER_TYPES type,
 
       std::string stype;
       h5::h5_read_attribute(gn, "spin_type", stype);
-      std::transform(stype.begin(), stype.end(), stype.begin(), (int (*)(int))tolower);
-
-      // returns a sparse matrix with the 1-body hamiltonian consistent with type
-      hij = detail::spin_to_walker_type(NMO, type, stype, tij);
+      hij = broadcast_one_body(tij, nlohmann::json(stype).get<WALKER_TYPES>(), type);
+      utils::check_shape(hij, "one_body", 2 * NMO, npol * NMO);
     } else if(model == ModelType::hubbard_u) {
       h5::group dn = gn.open_group("Uij");
       csrMat Uij =  math::sparse::HDF2CSR<ValueType,HOST_MEMORY,int,int>(dn); 
@@ -218,17 +178,9 @@ ModelHamOpsGenerator::getHamiltonianOperations_impl(WALKER_TYPES type,
   utils::check(hij.nnz() != 0,
                base_error + " Something went wrong, empty one_body component.");
 
-  auto terms = build_model_terms(type, hij, interactions);
-  SparseEnergy<MEM, REAL> ET(make_sparse_energy<MEM, REAL>(mpi, type, std::move(terms.energy), E0));
-  std::vector<ModelComponent<MEM, REAL>> Hams;
-  Hams.reserve(terms.fields.size());
-  for(auto& fields : terms.fields) {
-    Hams.emplace_back(make_model_component<MEM, REAL>(mpi, type, std::move(fields), shift_1body));
-  }
-
-  return HamiltonianOperations<MEM>(ModelHamOps<MEM, REAL>(mpi, type, nel_up, nel_dn, std::move(PsiC), std::move(ET),
-                                                           std::move(terms.n2IJ_energy), std::move(Hams),
-                                                           std::move(terms.n2IJ)));
+  return HamiltonianOperations<MEM>(make_model_ham_ops<MEM, REAL>(mpi, type, nel_up, nel_dn, std::move(PsiC),
+                                                                  build_model_terms(type, hij, interactions), E0,
+                                                                  shift_1body));
 }
 
 template<MEMORY_SPACE MEM> HamiltonianOperations<MEM> 

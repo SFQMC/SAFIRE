@@ -39,19 +39,19 @@ constexpr bool is_charge(PropagatorTypes p) {
   return p == ContinuousChargePropagator || p == DiscreteChargePropagator;
 }
 
+// the lowercase hst_type name of p
+constexpr std::string_view propagator_type_name(PropagatorTypes p) {
+  constexpr std::array<std::string_view, 5> names{"continuous_charge", "continuous_spin", "discrete_charge",
+                                                  "discrete_spin", "undefined"};
+  return names[p];
+}
+
 // the PropagatorTypes of a lowercase hst_type name, UndefinedPropagator for an unknown one
 constexpr PropagatorTypes to_propagator_type(std::string_view name) {
-  if(name == "continuous_charge") {
-    return ContinuousChargePropagator;
-  }
-  if(name == "continuous_spin") {
-    return ContinuousSpinPropagator;
-  }
-  if(name == "discrete_charge") {
-    return DiscreteChargePropagator;
-  }
-  if(name == "discrete_spin") {
-    return DiscreteSpinPropagator;
+  for(auto p : all_propagator_types) {
+    if(propagator_type_name(p) == name) {
+      return p;
+    }
   }
   return UndefinedPropagator;
 }
