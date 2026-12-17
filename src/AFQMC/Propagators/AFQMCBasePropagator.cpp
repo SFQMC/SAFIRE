@@ -464,7 +464,7 @@ RealType AFQMCBasePropagator<MEM>::growthEnergy() const
 {
   std::array<ComplexType, 2> sums{growth_sums.weighted_factor, growth_sums.weight};
   mpi->comm.all_reduce_in_place_n(sums.data(), sums.size(), std::plus<>());
-  return growth_sums.Eshift - std::log((sums[0] / sums[1]).real()) / timestep;
+  return growth_sums.Eshift - std::log(std::abs((sums[0] / sums[1]).real())) / timestep;
 }
 
 /*
