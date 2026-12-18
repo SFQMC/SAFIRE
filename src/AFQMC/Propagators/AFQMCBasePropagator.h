@@ -207,9 +207,10 @@ private:
   template<char TA, typename VHS_t>
   void apply_propagators(WalkerSet<MEM>& wset, VHS_t const& v, bool P1inv = false);
 
-  template<char TA, typename VHS_t, nda::MemoryArrayOfRank<3> Mat3>
-  void apply_propagators(WALKER_TYPES wtype, int npol, Mat3&& Xa, Mat3&& Xb,
-                         VHS_t const& v, bool P1inv = false);
+  // X[nwalk][nspin][npol*NMO][npol*NMO]
+  template<char TA, typename VHS_t>
+  void apply_propagators(WALKER_TYPES wtype, memory::array_view<MEM, ComplexType, 4> X, VHS_t const& v,
+                         bool P1inv = false);
 
 };
 

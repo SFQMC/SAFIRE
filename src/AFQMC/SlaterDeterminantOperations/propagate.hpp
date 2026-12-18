@@ -22,6 +22,7 @@
 #include "numerics/sparse/csr_utils.hpp"
 #include "numerics/sparse/sparse.hpp"
 #include "numerics/operations/product.hpp"
+#include "utilities/check_shape.hpp"
 
 namespace sfqmc
 {
@@ -48,8 +49,8 @@ void apply_expM(V_t const& V, S_t && S, int order = 6)
   using Type = nda::get_value_t<S_t>;
   static_assert( nda::is_complex_v<Type>, "Type mismatch");
   auto [Nw, M, Nel] = S.shape();
-  utils::check( V.shape() == std::array<long,3>{Nw,M,M}, "Shape mismatch");
-  memory::buffered_array<MEM,Type,3> T1(Nw,M,Nel); 
+  utils::check_shape(V, "V", Nw, M, M);
+  memory::buffered_array<MEM,Type,3> T1(Nw,M,Nel);
   memory::buffered_array<MEM,Type,3> T2(Nw,M,Nel); 
 
   Type zero(0.), one(1.);
@@ -85,9 +86,8 @@ void apply_expM(int npol, V_t const& V, S_t && S, int order = 6)
   using Type = nda::get_value_t<S_t>;
   static_assert( nda::is_complex_v<Type>, "Type mismatch");
   auto [Nw, Mtot, Nel] = S.shape();
-  utils::check(Mtot%npol==0, "Incompatible S.shape:{} and npol:{}",Mtot,npol);
   int M = Mtot/npol;
-  utils::check( V.shape() == std::array<long,3>{Nw,M,M}, "Shape mismatch");
+  utils::check_shape(V, "V", Nw, M, M);
   memory::buffered_array<MEM,Type,3> T1(Nw,Mtot,Nel);
   memory::buffered_array<MEM,Type,3> T2(Nw,Mtot,Nel);
 
@@ -123,7 +123,7 @@ void apply_expM(V_t const& V, S_t && S, int order = 6)
   using Type = nda::get_value_t<S_t>;
   static_assert( nda::is_complex_v<Type>, "Type mismatch");
   auto [Nw, M, Nel] = S.shape();
-  utils::check( V.shape() == std::array<long,2>{Nw*M,Nw*M}, "Shape mismatch");
+  utils::check_shape(V, "V", Nw * M, Nw * M);
 
   Type zero(0.), one(1.);
   Type im(0.0, 1.0);
@@ -194,7 +194,7 @@ void apply_expM(V_t const& V, S_t && S, int order = 6)
   using Type = nda::get_value_t<S_t>;
   static_assert( nda::is_complex_v<Type>, "Type mismatch");
   auto [Nw, npol, M, Nel] = S.shape();
-  utils::check( V.shape() == std::array<long,4>{Nw,npol,M,M}, "Shape mismatch");
+  utils::check_shape(V, "V", Nw, npol, M, M);
   memory::buffered_array<MEM,Type,4> T1(Nw,npol,M,Nel);
   memory::buffered_array<MEM,Type,4> T2(Nw,npol,M,Nel);
 
@@ -235,16 +235,24 @@ void apply_expM(V_t const& V, S_t && S, int order = 6)
   }
 }
 
-// SM[nbatch][M][NEL]
-// P1[M][M]
-// V[nbatch][M][M]
+}  // namespace detail
+
+// SM = P1 exp(iV) P1 SM for one spin block SM[nw][npol*M][nel] of the walkers
+// P1[npol*M][npol*M]: dense or csr_matrix
+// V: dense [nw][npol_0*M][npol_1*M] or csr_matrix [nw*npol*M][nw*npol*M]
+// In NONCOLLINEAR several cases are supported:
+//   npol_0=npol_1=1: Polarization independent basis, e.g. Gaussian basis sets
+//   npol_0=npol, npol_1=1: Standard case with polarization dependent basis but
+//                          with vHS potential diagonal in polarization index
+//   npol_0=npol_1=npol: Full vHS matrix, most general case with spin-orbit vHS
+// MAM: wrong if npol_in_file == 1 in NONCOLLINEAR, fix fix fix!!!
 template<char TA, nda::MemoryArrayOfRank<3> S_t, typename P_t, typename V_t>
 requires( (nda::MemoryArrayOfRank<V_t,3> or math::sparse::CSRMatrix<V_t>) and
           (nda::MemoryArrayOfRank<P_t,2> or math::sparse::CSRMatrix<P_t>) and
           nda::mem::have_compatible_addr_space<V_t,S_t,P_t> and
-          std::decay_t<S_t>::is_stride_order_C() and math::is_valid_op(TA) 
+          std::decay_t<S_t>::is_stride_order_C() and math::is_valid_op(TA)
         )
-void propagate_impl(int npol, S_t && SM, P_t const& P1, V_t const& V, int order = 6)
+void Propagate(int npol, S_t && SM, P_t const& P1, V_t const& V, int order = 6)
 {
   constexpr MEMORY_SPACE MEM = memory::get_memory_space<S_t>();
   using Type = nda::get_value_t<S_t>;
@@ -253,38 +261,27 @@ void propagate_impl(int npol, S_t && SM, P_t const& P1, V_t const& V, int order 
   if(Nel == 0) return;  // empty sector (e.g. COLLINEAR ndown==0): nothing to propagate
   utils::check(Mtot%npol==0, "npol:{} incompatible with M:{}",npol,Mtot);
   long M = Mtot/npol;
-  utils::check( P1.shape() == std::array<long,2>{Mtot,Mtot}, "Shape mismatch");
+  utils::check_shape(P1, "P1", Mtot, Mtot);
 
   memory::buffered_array<MEM,Type,3> TMN(Nw,Mtot,Nel);
-  // Apply P1     
+  // Apply P1
   math::product<TA>(P1,SM,TMN);
 
-  // Apply exp(i*V)  
-  if constexpr ( nda::MemoryArrayOfRank<V_t,3> ) {
-    utils::check((V.extent(1)%M==0) and (V.extent(2)%M==0), "Size error: shape(V):({},{}), npol:{}, M:{}",V.extent(1),V.extent(2),npol,M);
-    int npol_0 = V.extent(1)/M;
-    int npol_1 = V.extent(2)/M;
-    utils::check( (npol_0==1 or npol_0==npol) and (npol_1==1 or npol_1==npol), "npol_0 and npol_1 must be either 1 or npol, npol_0:{}, npol_1:{}, npol:{}",npol_0,npol_1,npol);
-
-    if(npol_0==npol and npol_1==npol) {
+  // Apply exp(i*V); apply_expM checks the shape of V
+  if constexpr(nda::MemoryArrayOfRank<V_t, 3>) {
+    if(V.extent(1) == Mtot && V.extent(2) == Mtot) {
       // V[nbatch][npol*M][npol*M]
-      utils::check( V.shape() == std::array<long,3>{Nw,Mtot,Mtot}, "Shape mismatch");
       detail::apply_expM<TA>(V, TMN, order);
-    } else if(npol_0==npol and npol_1==1) {
-      // V[nbatch][npol*M][M]
-      utils::check( V.shape() == std::array<long,3>{Nw,Mtot,M}, "Shape mismatch");
-      auto str = V.strides();
-      std::array<long,4> shape = {Nw,npol,M,M};
-      std::array<long,4> strides = {str[0],M*str[1],str[1],str[2]};
-      nda::idx_map<4, 0, nda::C_stride_order<4>, nda::layout_prop_e::none> idxm(shape,strides);
-      memory::array_view<MEM,const Type,4> V4d(idxm,V.data());
-  
-      auto TMN_4d = nda::reshape(TMN,std::array<long,4>{Nw,npol,M,Nel});
-      detail::apply_expM<TA>(V4d, TMN_4d, order);
-    } else if(npol_0==1 and npol_1==1) {
-      // non-collinear with polarization independent vHS
-      // V[nbatch][M][M]
-      utils::check( V.shape() == std::array<long,3>{Nw,M,M}, "Shape mismatch");
+    } else if(V.extent(1) == Mtot && V.extent(2) == M) {
+      // V[nbatch][npol*M][M], diagonal in the polarization index
+      auto str                    = V.strides();
+      std::array<long, 4> shape   = {V.extent(0), npol, M, M};
+      std::array<long, 4> strides = {str[0], M * str[1], str[1], str[2]};
+      nda::idx_map<4, 0, nda::C_stride_order<4>, nda::layout_prop_e::none> idxm(shape, strides);
+      memory::array_view<MEM, const Type, 4> V4d(idxm, V.data());
+      detail::apply_expM<TA>(V4d, nda::reshape(TMN, Nw, npol, M, Nel), order);
+    } else {
+      // V[nbatch][M][M], independent of the polarization
       detail::apply_expM<TA>(npol, V, TMN, order);
     }
   } else {
@@ -297,117 +294,7 @@ void propagate_impl(int npol, S_t && SM, P_t const& P1, V_t const& V, int order 
   math::product<TA>(P1,TMN,SM);
 }
 
-}  // namespace detail
-
-// Propagate a WalkerSet
-// P1(nspin)(npol*NMO,npol*NMO): The matrix can be csr_matrix or nda::MemoryMatrix
-// V: vHS[nspin][nw][npol_0*NMO][npol_1*NMO]
-// In NONCOLLINEAR several cases are supported:
-//   npol_0=npol_1=1: Polarization independent basis, e.g. Gaussian basis sets
-//   npol_0=npol, npol_1=1: Standard case with polarization dependent basis but
-//                          with vHS potential diagonal in polarization index 
-//   npol_0=npol_1=npol: Full vHS matrix, most general case with spin-orbit vHS
-template<MEMORY_SPACE MEM, char TA, typename P_t, typename V_t>
-requires( std::decay_t<V_t>::is_stride_order_C() and math::is_valid_op(TA) and
-          (nda::MemoryArrayOfRank<P_t,3> or nda::MemoryArrayOfRank<P_t,1>) and
-          (nda::MemoryArrayOfRank<V_t,4> or nda::MemoryArrayOfRank<V_t,1>) )
-void Propagate(WALKER_TYPES walker_type, int npol, nda::MemoryArrayOfRank<3> auto&& SMA,
-               P_t const& P1, V_t const& V, int order = 6)
-{
-  auto all = nda::range::all;
-  int nwalk        = SMA.extent(0);
-  if constexpr ( nda::MemoryArrayOfRank<V_t,4> ) {  // dense: V is [nspin][nwalk][...][...]
-    utils::check(V.extent(1) == nwalk, "Size mismatch");
-  } else {                                           // sparse: V is [nspin] of csr [nwalk*M, nwalk*M]
-    auto sh = V(0).shape();
-    utils::check(sh[0] == sh[1] and sh[0] % nwalk == 0, "Size mismatch (csr vHS)");
-  }
-  utils::check(walker_type != COLLINEAR, "Walker type mismatch: walker_type must not be COLLINEAR");
-
-// MAM: wrong if npol_in_file == 1 in NONCOLLINEAR, fix fix fix!!!
-  if constexpr ( nda::MemoryArrayOfRank<V_t,4> ) {
-    if constexpr( nda::MemoryArrayOfRank<P_t,3> ) {
-      detail::propagate_impl<TA>(npol,SMA,P1(0,nda::ellipsis{}),V(0,all,all,all),order);
-    } else {
-      detail::propagate_impl<TA>(npol,SMA,P1(0),V(0,all,all,all),order);
-    }
-  } else {
-    if constexpr( nda::MemoryArrayOfRank<P_t,3> ) {
-      detail::propagate_impl<TA>(npol,SMA,P1(0,nda::ellipsis{}),V(0),order);
-    } else {
-      detail::propagate_impl<TA>(npol,SMA,P1(0),V(0),order);
-    }
-  }
-}
-
-template<MEMORY_SPACE MEM, char TA, typename P_t, typename V_t>
-requires( std::decay_t<V_t>::is_stride_order_C() and math::is_valid_op(TA) and 
-          (nda::MemoryArrayOfRank<P_t,3> or nda::MemoryArrayOfRank<P_t,1>) and
-          (nda::MemoryArrayOfRank<V_t,4> or nda::MemoryArrayOfRank<V_t,1>) ) 
-void Propagate(WALKER_TYPES walker_type, int npol, nda::MemoryArrayOfRank<3> auto&& SMA,
-               nda::MemoryArrayOfRank<3> auto&& SMB, P_t const& P1, V_t const& V, 
-               int order = 6)
-{
-  auto all = nda::range::all;
-  int nwalk        = SMA.extent(0); 
-  if constexpr ( nda::MemoryArrayOfRank<V_t,4> ) {   // dense: V is [nspin][nwalk][...][...]
-    utils::check(V.extent(1) == nwalk, "Size mismatch");
-  } else {                                           // sparse: V is [nspin] of csr [nwalk*M, nwalk*M]
-    auto sh = V(0).shape();
-    utils::check(sh[0] == sh[1] and sh[0] % nwalk == 0, "Size mismatch (csr vHS)");
-  }
-  long nspin_P1 = P1.extent(0);
-  utils::check((walker_type == COLLINEAR) and (npol==1), "Walker type mismatch: walker_type must be COLLINEAR and npol==1, got walker_type: {}, npol: {}", walkerTypeToString(walker_type), npol);
-  
-  if constexpr ( nda::MemoryArrayOfRank<V_t,4> ) {
-    long nspin_V = V.extent(0);
-    if constexpr( nda::MemoryArrayOfRank<P_t,3> ) {
-      detail::propagate_impl<TA>(npol,SMA,P1(0,nda::ellipsis{}),V(0,all,all,all),order);
-      if(walker_type==COLLINEAR)
-        detail::propagate_impl<TA>(npol,SMB,P1(1%nspin_P1,nda::ellipsis{}),V(1%nspin_V,all,all,all),order);
-    } else {
-      detail::propagate_impl<TA>(npol,SMA,P1(0),V(0,all,all,all),order);
-      if(walker_type==COLLINEAR)
-        detail::propagate_impl<TA>(npol,SMB,P1(1%nspin_P1),V(1%nspin_V,all,all,all),order);
-    }
-  } else {
-    long nspin_V = V.extent(0);
-    if constexpr( nda::MemoryArrayOfRank<P_t,3> ) {
-      detail::propagate_impl<TA>(npol,SMA,P1(0,nda::ellipsis{}),V(0),order);
-      if(walker_type==COLLINEAR)
-        detail::propagate_impl<TA>(npol,SMB,P1(1%nspin_P1,nda::ellipsis{}),V(1%nspin_V),order);
-    } else {
-      detail::propagate_impl<TA>(npol,SMA,P1(0),V(0),order);
-      if(walker_type==COLLINEAR)
-        detail::propagate_impl<TA>(npol,SMB,P1(1%nspin_P1),V(1%nspin_V),order);
-    }
-  }
-}
-
-template<MEMORY_SPACE MEM, char TA, typename WlkSet, typename P_t, typename V_t>
-requires( std::decay_t<V_t>::is_stride_order_C() and math::is_valid_op(TA) and
-          (nda::MemoryArrayOfRank<P_t,3> or nda::MemoryArrayOfRank<P_t,1>) and
-          (nda::MemoryArrayOfRank<V_t,4> or nda::MemoryArrayOfRank<V_t,1>) )
-void Propagate(WlkSet& wset, P_t const& P1, V_t const& V, int order = 6)
-{
-  auto walker_type = wset.getWalkerType();
-  int npol  = walker_type == NONCOLLINEAR ? 2 : 1;
-  bool ft = wset.isFiniteTemperature();
-  if(!ft){
-    if(walker_type == COLLINEAR) 
-      Propagate<MEM,TA>(walker_type,npol,wset.SlaterMatrices(Alpha),wset.SlaterMatrices(Beta),P1,V,order);
-    else
-      Propagate<MEM,TA>(walker_type,npol,wset.SlaterMatrices(Alpha),P1,V,order);
-  }
-  else{
-    if(walker_type == COLLINEAR) 
-      Propagate<MEM,TA>(walker_type,npol,wset.UMatrices(Alpha),wset.UMatrices(Beta),P1,V,order);
-    else
-      Propagate<MEM,TA>(walker_type,npol,wset.UMatrices(Alpha),P1,V,order);
-  }
-}
-
-} // namespace det_ops 
+} // namespace det_ops
 
 } // namespace afqmc
 
