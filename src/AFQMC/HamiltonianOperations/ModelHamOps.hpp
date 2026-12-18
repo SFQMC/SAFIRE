@@ -22,6 +22,7 @@
 #include "nda/nda.hpp"                                 
 #include "nda/tensor.hpp"
 #include "utilities/check.hpp"
+#include "utilities/check_shape.hpp"
 #include "utilities/Timer.hpp"
 #include "utilities/mpi_context.h"
 #include "utilities/check_strides.hpp"
@@ -54,6 +55,7 @@ public:
               int nel_up, int nel_dn,
               memory::const_shared_array<MEM,ComplexType,4>&& psi_,
               SparseEnergy<MEM,REAL>&& et_,
+              nda::MemoryVector auto&& n2ij_energy_,
               std::vector<ModelComponent<MEM,REAL>>&& h_,
               nda::MemoryVector auto&& n2ij_
              )
@@ -62,6 +64,8 @@ public:
         nel{nel_up,nel_dn},
         PsiC(std::move(psi_)),
         ET(std::move(et_)),
+        n2IJ_energy(std::move(n2ij_energy_)),
+        n2IJ_energy_dev(n2IJ_energy),
         Hams(std::move(h_)),
         spvHS(0),
         n2IJ(std::move(n2ij_)),
@@ -117,7 +121,7 @@ public:
     H1() = ComplexType(0.0);
 
     // accumulate terms from 1body
-    ET.addOneBodyPropagatorMatrix(H1,dt);
+    ET.addOneBodyPropagatorMatrix(H1, dt, n2IJ_energy);
 
     for(int i=0; i<Hams.size(); i++) 
       Hams[i].addOneBodyPropagatorMatrix(H1,dt, vMF(field_ranges[i]), n2IJ);
@@ -180,8 +184,8 @@ public:
     E() = ComplexType(0.0);
     utils::check(idet >= 0 and idet < PsiC.extent(0), "idet out of bounds:{} ndet:{}",idet, PsiC.extent(0));
 
-    // ET.get_n2IJ() runs over [0,M^2) in COLLINEAR case 
-    int nIJ(ET.get_n2IJ().extent(0));
+    // n2IJ_energy runs over [0,M^2) in COLLINEAR case
+    int nIJ = n2IJ_energy.extent(0);
     bool allocate_EJn (addEJ and walker_type==COLLINEAR);
     memory::buffered_array<MEM,ComplexType,3> EJn(nspin, (allocate_EJn?nIJ:1), (allocate_EJn?nwalk:1)); 
 
@@ -199,14 +203,13 @@ public:
       }
     } else {
       // generate full G
-      auto ET_n2IJ = ET.get_n2IJ_dev();
       memory::buffered_array<MEM,ComplexType,2> GIJ(nIJ, nwalk);
       for(int is=0, n0=0; is<nspin; is++, n0+=nel[0] ) {
         auto Gwaj = G3d(all,range(n0,n0+nel[is]),all);
         auto Gfull = getGFull_for_energy(idet,is,Gwaj);
-        // B[n][:] = A[ I[n] ][:] 
-        nda::copy_select(false, 0, ET_n2IJ, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
-        ET.accumulate_energy(is, E, GIJ, EJn(is,all,all), addE1, addEJ, addEXX); 
+        // B[n][:] = A[ I[n] ][:]
+        nda::copy_select(false, 0, n2IJ_energy_dev, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
+        ET.accumulate_energy(is, E, GIJ, EJn(is,all,all), addE1, addEJ, addEXX);
       }
     }
 
@@ -229,12 +232,12 @@ public:
     int ispin = ( spin_component==Alpha ? 0 : 1 );
     int NMO   = PsiC.extent(2) / npol;
     int nwalk = G.extent(0);
-    int nIJ(ET.get_n2IJ().extent(0));
-    
+    int nIJ = n2IJ_energy.extent(0);
+
     utils::check(idet >= 0 and idet < PsiC.extent(0), "idet out of bounds:{} ndet:{}",idet, PsiC.extent(0));
 
     utils::check(G.is_contiguous(), "Layout mismatch");
-    utils::check(G.shape() == std::array<long,2>{nwalk,nel[ispin]*npol*NMO}, "Size mismatch");
+    utils::check_shape(G, "G", nwalk, nel[ispin] * npol * NMO);
     memory::array_view<MEM,const ComplexType,3> G3d(std::array<long,3>{nwalk,nel[ispin],npol*NMO},G.data());
 
     E() = ComplexType(0.0);
@@ -250,11 +253,10 @@ public:
       auto GIJ = getGIJ_for_energy(idet,ispin,G3d);
       ET.accumulate_energy(ispin, E, GIJ, J, addE1, addEJ, addEXX); 
     } else {
-      auto ET_n2IJ = ET.get_n2IJ_dev();
       auto Gfull = getGFull_for_energy(idet,ispin,G3d);
       memory::buffered_array<MEM,ComplexType,2> GIJ(nIJ, nwalk);
-      // B[n][:] = A[ I[n] ][:] 
-      nda::copy_select(false, 0, ET_n2IJ, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
+      // B[n][:] = A[ I[n] ][:]
+      nda::copy_select(false, 0, n2IJ_energy_dev, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
       ET.accumulate_energy(ispin, E, GIJ, J, addE1, addEJ, addEXX);
     }
     if(allocate_EJn) {
@@ -393,7 +395,7 @@ public:
     return std::make_tuple(nspin,npol);
   }
   int number_of_cholesky_vectors() const { return nCV; }
-  int number_of_ke_vectors() const { return ET.get_n2IJ().extent(0); }
+  int number_of_ke_vectors() const { return n2IJ_energy.extent(0); }
   // ET is the only component that applies the offset; the model components do not carry one
   RealType energy_offset() const { return ET.energy_offset(); }
 
@@ -414,7 +416,13 @@ private:
   memory::const_shared_array<MEM,ComplexType,4> PsiC;
 
   // One body Hamiltonian
-  SparseEnergy<MEM,REAL> ET; 
+  SparseEnergy<MEM,REAL> ET;
+
+  // The index pairs ET works on, see build_index_pair_encoding. ET takes G one spin at a time, so
+  // n2IJ_energy[n] = I * (npol * NMO) + J, with I and J in [0,NMO) for COLLINEAR and in [0,2*NMO) for NONCOLLINEAR.
+  // The host copy addresses the one-body propagator and the batched products of getGIJ_for_energy, the MEM copy G.
+  nda::array<long,1> n2IJ_energy;
+  memory::array<MEM,long,1> n2IJ_energy_dev;
 
   // list of ModelComponents
   // By convention, Hams[0] is a 1-body term.
@@ -424,11 +432,11 @@ private:
   // csr_matrix matrix that will store vHS_sparse if needed
   nda::array<csrMat<ComplexType>,1> spvHS;
 
-  // Vector with an ordered list of all IJ terms ( c^I cJ ) present in any term in the Hamiltonian,
-  // n2IJ[n] = (I + si*NMO) * (npol * NMO) + J 
+  // The index pairs ( c^I cJ ) the fields of Hams work on, see build_index_pair_encoding. They address G of all spins,
+  // n2IJ[n] = (I + si*NMO) * (npol * NMO) + J
   // I/J are in range [0,NMO] for CLOSED/COLLINEAR and [0,2*NMO] for NONCOLLINEAR
-  // only same spin blocks are present, consistent with the factorization of the coulomb 
-  // e.g. no spin-orbit terms in the factorized pieces 
+  // only same spin blocks are present, consistent with the factorization of the coulomb
+  // e.g. no spin-orbit terms in the factorized pieces
   nda::array<long,1> n2IJ;
   memory::array<MEM,long,1> n2IJ_dev;
 
@@ -535,9 +543,8 @@ private:
     int M      = PsiC.extent(2);
     int NMO    = PsiC.extent(2) / npol;
     int nwalk  = Gc.extent(0);
-    utils::check( Gc.shape() == std::array<long,3>{nwalk,nel[ispin],npol*NMO}, "Shape mismatch");
-    auto ET_n2IJ = ET.get_n2IJ();
-    int nIJ = ET_n2IJ.extent(0);
+    utils::check_shape(Gc, "Gc", nwalk, nel[ispin], npol * NMO);
+    int nIJ = n2IJ_energy.extent(0);
     memory::buffered_array<MEM,ComplexType,2> GIJ(nIJ, nwalk);
 
     // Empty spin sector (e.g. COLLINEAR with ndown==0): the sum over occupied
@@ -553,8 +560,8 @@ private:
       //C[n][w] = sum_a psi[ I[n] ][a] Gc[w][a][ J[n] ]
       nda::array<long,1> I(nIJ), J(nIJ);
       for(int n=0; n<nIJ; ++n) {
-        I(n) = ET_n2IJ(n)/M;
-        J(n) = ET_n2IJ(n)%M;
+        I(n) = n2IJ_energy(n)/M;
+        J(n) = n2IJ_energy(n)%M;
       }
       GIJ_host(psi, Gc, I, J, nda::transpose(GIJ()));
     } else {
@@ -568,8 +575,8 @@ private:
       std::vector<Bt> vB; vB.reserve(nIJ);
       std::vector<Ct> vC; vC.reserve(nIJ);
       for(int n=0; n<nIJ; ++n) {
-        int In = int(ET_n2IJ(n)/M);
-        int Jn = int(ET_n2IJ(n)%M);
+        int In = n2IJ_energy(n)/M;
+        int Jn = n2IJ_energy(n)%M;
         vA.emplace_back(psi(range(In,In+1),all));
         vB.emplace_back(Gt(Jn,all,all));
         vC.emplace_back(GIJ(range(n,n+1),all));
@@ -736,23 +743,22 @@ private:
     int nwalk = G3d.extent(0);
 
     {
-      int nIJ(ET.get_n2IJ().extent(0));
+      int nIJ = n2IJ_energy.extent(0);
       {
-        for(int is=0, n0=0; is<nspin; is++, n0+=nel[0] ) { 
+        for(int is=0, n0=0; is<nspin; is++, n0+=nel[0] ) {
           auto Gwaj = G3d(all,range(n0,n0+nel[is]),all);
           auto GIJ = getGIJ_for_energy(0,is,Gwaj);
         }
       }
-   
+
       {
         // generate full G
-        auto ET_n2IJ = ET.get_n2IJ_dev();
         memory::buffered_array<MEM,ComplexType,2> GIJ(nIJ, nwalk);
         for(int is=0, n0=0; is<nspin; is++, n0+=nel[0] ) {
           auto Gwaj = G3d(all,range(n0,n0+nel[is]),all);
           auto Gfull = getGFull_for_energy(0,is,Gwaj);
-          // B[n][:] = A[ I[n] ][:] 
-          nda::copy_select(false, 0, ET_n2IJ, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
+          // B[n][:] = A[ I[n] ][:]
+          nda::copy_select(false, 0, n2IJ_energy_dev, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
         }
       }
 
@@ -764,7 +770,7 @@ private:
 
     double t_sparse(0.0), t_gfull(0.0);
     {
-      int nIJ(ET.get_n2IJ().extent(0));
+      int nIJ = n2IJ_energy.extent(0);
       t_sparse = utils::function_timer<MEM>([&] {
         for(int is=0, n0=0; is<nspin; is++, n0+=nel[0] ) {
           auto Gwaj = G3d(all,range(n0,n0+nel[is]),all);
@@ -774,13 +780,12 @@ private:
 
       t_gfull = utils::function_timer<MEM>([&] {
         // generate full G
-        auto ET_n2IJ = ET.get_n2IJ_dev();
         memory::buffered_array<MEM,ComplexType,2> GIJ(nIJ, nwalk);
         for(int is=0, n0=0; is<nspin; is++, n0+=nel[0] ) {
           auto Gwaj = G3d(all,range(n0,n0+nel[is]),all);
           auto Gfull = getGFull_for_energy(0,is,Gwaj);
           // B[n][:] = A[ I[n] ][:]
-          nda::copy_select(false, 0, ET_n2IJ, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
+          nda::copy_select(false, 0, n2IJ_energy_dev, ComplexType(1.0), Gfull, ComplexType(0.0), GIJ);
         }
       }, utils::autotune_executions);
     }

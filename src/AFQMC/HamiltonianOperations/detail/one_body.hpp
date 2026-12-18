@@ -7,6 +7,7 @@
 #include "utilities/check_shape.hpp"
 #include "utilities/mpi_context.h"
 #include "numerics/shared_array/const_shared_array.hpp"
+#include "numerics/sparse/sparse.hpp"
 #include "nda/tensor.hpp"
 
 namespace sfqmc::afqmc {
@@ -51,6 +52,25 @@ void broadcast_one_body(nda::ArrayOfRank<5> auto const& src, nda::ArrayOfRank<5>
       }
     }
   }
+}
+
+// broadcast_one_body for a sparse src with walker type src_type, flattened to (nspin*npol*NMO, npol*NMO). Returns
+// it flattened the same way for dest_type.
+template<typename T>
+math::sparse::csr_matrix<T, HOST_MEMORY, int, int>
+broadcast_one_body(math::sparse::csr_matrix<T, HOST_MEMORY, int, int> const& src, WALKER_TYPES src_type,
+                   WALKER_TYPES dest_type) {
+  auto const [src_nspin, src_npol] = walkerTypeToDims(src_type);
+  auto const [dest_nspin, dest_npol] = walkerTypeToDims(dest_type);
+  long const NMO = src.extent(1) / src_npol;
+  utils::check_shape(src, "src", src_nspin * src_npol * NMO, src_npol * NMO);
+
+  nda::array<T, 2> const src_dense = math::sparse::to_array<'N'>(src);
+  nda::array<T, 5> dest(dest_nspin, dest_npol, NMO, dest_npol, NMO);
+  broadcast_one_body(nda::reshape(src_dense, src_nspin, src_npol, NMO, src_npol, NMO), dest);
+  // a cutoff of 0 keeps every nonzero
+  return math::sparse::to_csr<HOST_MEMORY, int, int>(nda::reshape(dest, dest_nspin * dest_npol * NMO, dest_npol * NMO),
+                                                     0.0);
 }
 
 // Maps a walker (spin is, pol ip) to the (spin, pol) block of an interaction tensor stored

@@ -148,14 +148,9 @@ memory::const_shared_array<MEM,ComplexType,1> generate_vMF(utils::mpi_context_t<
   const WALKER_TYPES walker_type = wfn.getWalkerType();
   const long nCV = wfn.number_of_cholesky_vectors();
   const nda::array<int,1> field_types = wfn.getFieldTypes();
-  auto is_discrete = [&](long n) {
-    PropagatorTypes p = PropagatorTypes(field_types(n));
-    return p == DiscreteChargePropagator || p == DiscreteSpinPropagator;
-  };
-
   bool discrete_propg = false;
   for(long n = 0; n < field_types.size(); ++n) {
-    if(is_discrete(n)) {
+    if(is_discrete(PropagatorTypes(field_types(n)))) {
       discrete_propg = true;
       break;
     }
@@ -191,7 +186,7 @@ memory::const_shared_array<MEM,ComplexType,1> generate_vMF(utils::mpi_context_t<
       // depending on charge/spin, you should also set imag/real parts to zero
       if(discrete_propg) {
         for(long n = 0; n < field_types.size(); ++n) {
-          if(is_discrete(n)) {
+          if(is_discrete(PropagatorTypes(field_types(n)))) {
             vt(nda::range(n,n+1)) = vMF_discrete(nda::range(n,n+1));
           }
         }
@@ -335,21 +330,28 @@ template<MEMORY_SPACE MEM>
 template<char TA, typename VHS_t>
 void AFQMCBasePropagator<MEM>::apply_propagators(WalkerSet<MEM>& wset, VHS_t const& v, bool P1inv)
 {
-  std::visit([&](auto const& P) { det_ops::Propagate<MEM,TA>(wset, P(), v, order); },
-             P1inv ? *P1_inv : P1);
+  auto const [nspin, npol] = walkerTypeToDims(wset.getWalkerType());
+  // v may have a single spin component for both spins
+  std::visit([&](auto const& P) {
+    for(int s = 0; s < nspin; ++s) {
+      auto const spin = s == 0 ? Alpha : Beta;
+      auto SM         = wset.isFiniteTemperature() ? wset.UMatrices(spin) : wset.SlaterMatrices(spin);
+      det_ops::Propagate<TA>(npol, SM, P()(s, nda::ellipsis{}), v(s % v.extent(0), nda::ellipsis{}), order);
+    }
+  }, P1inv ? *P1_inv : P1);
 }
 
 template<MEMORY_SPACE MEM>
-template<char TA, typename VHS_t, nda::MemoryArrayOfRank<3> Mat3>
-void AFQMCBasePropagator<MEM>::apply_propagators(WALKER_TYPES wtype, int npol,
-                                                 Mat3&& Xa, Mat3&& Xb,
+template<char TA, typename VHS_t>
+void AFQMCBasePropagator<MEM>::apply_propagators(WALKER_TYPES wtype, memory::array_view<MEM, ComplexType, 4> X,
                                                  VHS_t const& v, bool P1inv)
 {
+  auto const all           = nda::range::all;
+  auto const [nspin, npol] = walkerTypeToDims(wtype);
   std::visit([&](auto const& P) {
-    if(wtype == COLLINEAR) {
-      det_ops::Propagate<MEM,TA>(wtype, npol, Xa, Xb, P(), v, order);
-    } else {
-      det_ops::Propagate<MEM,TA>(wtype, npol, Xa, P(), v, order);
+    for(int s = 0; s < nspin; ++s) {
+      det_ops::Propagate<TA>(npol, X(all, s, all, all), P()(s, nda::ellipsis{}), v(s % v.extent(0), nda::ellipsis{}),
+                             order);
     }
   }, P1inv ? *P1_inv : P1);
 }
@@ -469,7 +471,7 @@ RealType AFQMCBasePropagator<MEM>::growthEnergy() const
 {
   std::array<ComplexType, 2> sums{growth_sums.weighted_factor, growth_sums.weight};
   mpi->comm.all_reduce_in_place_n(sums.data(), sums.size(), std::plus<>());
-  return growth_sums.Eshift - std::log((sums[0] / sums[1]).real()) / timestep;
+  return growth_sums.Eshift - std::log(std::abs((sums[0] / sums[1]).real())) / timestep;
 }
 
 /*
@@ -663,10 +665,10 @@ void AFQMCBasePropagator<MEM>::PropagateOperators(int nsteps, WalkerSet<MEM>& ws
         auto vHS = wfn->vHS(Xfield, timestep);
 
         // 4. Propagate walkers
-        apply_propagators<'N'>(walker_type,npol,X(all,0,all,all),X(all,nspin-1,all,all),vHS);
+        apply_propagators<'N'>(walker_type, X, vHS);
         // scale vHS by -1, since we need ma::H( B^(-1) )
         nda::tensor::scale(ComplexType(-1.0),vHS);
-        apply_propagators<'H'>(walker_type,npol,Y(all,0,all,all),Y(all,nspin-1,all,all),vHS,true);
+        apply_propagators<'H'>(walker_type, Y, vHS, true);
       } else {
 
         // 2. Calculate vHS
@@ -677,12 +679,12 @@ void AFQMCBasePropagator<MEM>::PropagateOperators(int nsteps, WalkerSet<MEM>& ws
                  "Size mismatch");
 
         // 4. Propagate walkers
-        apply_propagators<'N'>(walker_type,npol,X(all,0,all,all),X(all,nspin-1,all,all),vHS);
+        apply_propagators<'N'>(walker_type, X, vHS);
         // scale vHS by -1, since we need ma::H( B^(-1) )
         nda::tensor::scale(ComplexType(-1.0),vHS(0).values());
         if(nspin==2)
           nda::tensor::scale(ComplexType(-1.0),vHS(1).values());
-        apply_propagators<'H'>(walker_type,npol,Y(all,0,all,all),Y(all,nspin-1,all,all),vHS,true);
+        apply_propagators<'H'>(walker_type, Y, vHS, true);
 
       }
 

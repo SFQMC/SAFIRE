@@ -11,6 +11,7 @@ add_executable(test_afqmc
   test_polarized_consistency.cpp
   test_hamiltonian_factory.cpp
   test_hamiltonian_operations.cpp
+  test_model_terms.cpp
   test_observables_reference.cpp
   test_one_body.cpp
   test_phmsd.cpp

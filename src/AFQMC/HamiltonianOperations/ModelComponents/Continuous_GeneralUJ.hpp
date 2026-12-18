@@ -55,9 +55,9 @@ public:
         SpVn(std::move(vn_)),
         SpVnT(std::move(vnT_))
   {
-    if(propg_type != ContinuousChargePropagator and 
-       propg_type != ContinuousSpinPropagator) 
-      APP_ABORT(" Error: Wrong PropagatorTypes argument in Continuous_GeneralUJ. ");      
+    if(!is_continuous(propg_type)) {
+      APP_ABORT("Error: Wrong PropagatorTypes argument in Continuous_GeneralUJ.");
+    }
     nCV = SpVn.extent(1);
     utils::check(SpVn.extent(0) == SpVnT.extent(1), "Size mismatch");
     utils::check(SpVn.extent(1) == SpVnT.extent(0), "Size mismatch");

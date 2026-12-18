@@ -309,6 +309,9 @@ struct ExecuteParameters {
   std::optional<int> steps{}; // required
   int equilibration_steps{100};
   int binsize{1}; // number of measurements averaged into one bin of the results file
+  // wall-clock seconds between writes of the complete bins to the results file, so that a run that
+  // dies keeps what it has measured; 0 writes them only at the end of the stage
+  double checkpoint_time{3600.0};
   int sweeps{1}; // finite temperature sweeps
   int population_control_interval{DEFAULT_POPULATION_CONTROL_INTERVAL};
   int walker_ortho_interval{DEFAULT_WALKER_ORTHO_INTERVAL};
@@ -333,7 +336,7 @@ struct ExecuteParameters {
   std::optional<CorrelatedSamplingParameters> correlated_sampling{};
 };
 SAFIRE_DEFINE_PARAMETERS(ExecuteParameters, walker_set, wavefunction, hamiltonian, propagator, estimators, steps,
-                         equilibration_steps, binsize, sweeps, population_control_interval,
+                         equilibration_steps, binsize, checkpoint_time, sweeps, population_control_interval,
                          walker_ortho_interval, measure_interval, print_sweep_step,
                          timestep, num_walkers, Eshift_relaxation_factor, initial_Eshift, correlated_sampling);
 

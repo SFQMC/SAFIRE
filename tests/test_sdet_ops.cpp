@@ -247,22 +247,22 @@ void sdet_ops_operations()
       V2(nda::range(i*NMO,(i+1)*NMO),nda::range(i*NMO,(i+1)*NMO)) = utils::make_random<Type>(NMO,NMO); 
     auto Vcsr = math::sparse::to_csr<MEM,int,int>(V2);
 
-    using det_ops::detail::propagate_impl;
-    propagate_impl<'N'>(1,SM, P, V, 4);
-    propagate_impl<'T'>(1,SM, P, V, 4);
-    propagate_impl<'H'>(1,SM, P, V, 4);
+    using det_ops::Propagate;
+    Propagate<'N'>(1,SM, P, V, 4);
+    Propagate<'T'>(1,SM, P, V, 4);
+    Propagate<'H'>(1,SM, P, V, 4);
 
-    propagate_impl<'N'>(1,SM, Pcsr, V, 4);
-    propagate_impl<'T'>(1,SM, Pcsr, V, 4);
-    propagate_impl<'H'>(1,SM, Pcsr, V, 4);
+    Propagate<'N'>(1,SM, Pcsr, V, 4);
+    Propagate<'T'>(1,SM, Pcsr, V, 4);
+    Propagate<'H'>(1,SM, Pcsr, V, 4);
 
-    propagate_impl<'N'>(1,SM, P, Vcsr, 4);
-    propagate_impl<'T'>(1,SM, P, Vcsr, 4);
-    propagate_impl<'H'>(1,SM, P, Vcsr, 4);
+    Propagate<'N'>(1,SM, P, Vcsr, 4);
+    Propagate<'T'>(1,SM, P, Vcsr, 4);
+    Propagate<'H'>(1,SM, P, Vcsr, 4);
 
-    propagate_impl<'N'>(1,SM, Pcsr, Vcsr, 4);
-    propagate_impl<'T'>(1,SM, Pcsr, Vcsr, 4);
-    propagate_impl<'H'>(1,SM, Pcsr, Vcsr, 4);
+    Propagate<'N'>(1,SM, Pcsr, Vcsr, 4);
+    Propagate<'T'>(1,SM, Pcsr, Vcsr, 4);
+    Propagate<'H'>(1,SM, Pcsr, Vcsr, 4);
   }
 
   // Propagate noncollinear with diagonal V
@@ -279,14 +279,14 @@ void sdet_ops_operations()
     V() = Vt(); 
     auto Pcsr = math::sparse::to_csr<MEM,int,int>(P);
     
-    using det_ops::detail::propagate_impl;
-    propagate_impl<'N'>(2, SM, P, V, 4);
-    propagate_impl<'T'>(2, SM, P, V, 4);
-    propagate_impl<'H'>(2, SM, P, V, 4);
-    
-    propagate_impl<'N'>(2, SM, Pcsr, V, 4);
-    propagate_impl<'T'>(2, SM, Pcsr, V, 4);
-    propagate_impl<'H'>(2, SM, Pcsr, V, 4);
+    using det_ops::Propagate;
+    Propagate<'N'>(2, SM, P, V, 4);
+    Propagate<'T'>(2, SM, P, V, 4);
+    Propagate<'H'>(2, SM, P, V, 4);
+
+    Propagate<'N'>(2, SM, Pcsr, V, 4);
+    Propagate<'T'>(2, SM, Pcsr, V, 4);
+    Propagate<'H'>(2, SM, Pcsr, V, 4);
 
     // now with separate spin up/down csr_matrix
   }
