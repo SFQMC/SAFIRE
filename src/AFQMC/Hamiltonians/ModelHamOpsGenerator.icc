@@ -748,10 +748,20 @@ void ModelHamOpsGenerator::addComponent( WALKER_TYPES wtype, PropagatorTypes pty
 
   auto h0_dev = memory::share_from_root(*mpi, [&] { return memory::to_memory_space<MEM>(std::move(h0)); });
 
+  // Label each field by its coefficient sqrt(sign*U) (imaginary -> spin, real -> charge), so that the force-bias
+  // projection in construct_X keeps the right part of vbias for either sign of U.
+  nda::array<int,1> field_types(nFields, int(ptype));
+  if(ContinuousPropg)
+    for(int n = 0; n < nFields; ++n)
+      if(VnT.row_end(n) > VnT.row_begin(n)) {
+        ComplexType c = VnT.values(VnT.row_begin(n));
+        field_types(n) = int(std::abs(c.imag()) > std::abs(c.real()) ? ContinuousSpinPropagator : ContinuousChargePropagator);
+      }
+
   if(ContinuousPropg)
     Hams.emplace_back( ModelComponent<MEM,REAL>( 
                        Continuous_GeneralUJ<MEM>(mpi,wtype,ptype,
-						std::move(h0_dev),SpVn,VnT,shift_1body) ) );
+						std::move(h0_dev),SpVn,VnT,shift_1body,field_types) ) );
   else
     Hams.emplace_back( ModelComponent<MEM,REAL>( 
                        Discrete_GeneralUJ<MEM,REAL>(mpi,wtype,ptype,

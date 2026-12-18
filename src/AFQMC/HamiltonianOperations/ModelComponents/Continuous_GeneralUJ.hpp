@@ -44,7 +44,8 @@ public:
                        memory::const_shared_array<MEM,ComplexType,1>&& h0_,
                        math::sparse::CSRMatrix auto&& vn_,
                        math::sparse::CSRMatrix auto&& vnT_,
-                       bool shift_ = false
+                       bool shift_ = false,
+                       nda::array<int,1> field_types_ = {}
                       )
       : mpi(_mpi),
         walker_type(type),
@@ -62,6 +63,14 @@ public:
     utils::check(SpVn.extent(0) == SpVnT.extent(1), "Size mismatch");
     utils::check(SpVn.extent(1) == SpVnT.extent(0), "Size mismatch");
     utils::check(SpVn.extent(0) == h0.size(), "Size mismatch");
+    // per-field type used by the force-bias projection (see ModelHamOpsGenerator::addComponent);
+    // default: the decomposition channel of the component
+    if(field_types_.size() == 0) field_types_ = nda::array<int,1>(nCV, int(propg_type));
+    utils::check(field_types_.size() == nCV, "Size mismatch");
+    for(auto ft : field_types_)
+      if(ft != int(ContinuousChargePropagator) and ft != int(ContinuousSpinPropagator))
+        APP_ABORT(" Error: Wrong field type in Continuous_GeneralUJ. ");
+    field_types = std::move(field_types_);
   }
 
   /*
@@ -103,7 +112,7 @@ public:
 
   void getFieldTypes(nda::MemoryVector auto && v) const {
     utils::check(v.size() == nCV, "Size mismatch");
-    v() = int(propg_type);
+    v() = field_types();
   }
   // nothing to update in Continuous case!
   template<class... Args> void update([[maybe_unused]] Args&&... args) {}
@@ -161,6 +170,9 @@ private:
   PropagatorTypes propg_type;
 
   int nCV = 0;
+
+  // field type of each field, as returned by getFieldTypes
+  nda::array<int,1> field_types;
 
   // if shift_one_body_terms=true, h0 is added to the one body propagator.
   // otherwise it is added through vHS
