@@ -55,12 +55,9 @@ struct construct_X_impl
     // X stores vbias at call site
     auto vb_t = stdx::abs(X(iw, m)) > vbias_bound ? X(iw, m) / stdx::abs(X(iw, m)) * vbias_bound : X(iw, m);
 
-    if(project_vbias && is_continuous(Fp)) {
-      if(is_charge(Fp)) {
-        vb_t = ComplexType(stdx::real(vb_t), 0.0);
-      } else {
-        vb_t = ComplexType(0.0, stdx::imag(vb_t));
-      }
+    // keep the shift im * vb_t real
+    if(project_vbias) {
+      vb_t = ComplexType(0.0, stdx::imag(vb_t));
     }
 
     // Free projection samples the fields from the unshifted N(0,1), so there is nothing to

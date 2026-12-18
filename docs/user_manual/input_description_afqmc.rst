@@ -597,8 +597,7 @@ A propagator block configures the detailed behavior of the AFQMC propagator. It 
        **project_force_bias**.
    * - **project_force_bias**
      - false
-     - Keep only the real part of the force bias for continuous charge decompositions, and only
-       the imaginary part for continuous spin decompositions.
+     - Project force bias so that propagation with a real interaction decoupling stays real stays real.
 
 .. _multi_stage_runs:
 
