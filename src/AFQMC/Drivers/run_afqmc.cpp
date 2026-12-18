@@ -148,6 +148,9 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
   app_log(2, "{}", head);
   app_log(2, hrule(log_width));
 
+  std::string const results_filename = std::format("{}.results.h5", output_name);
+  auto last_checkpoint               = std::chrono::steady_clock::now();
+
   RealType qsum = 0.0;
   int qcount    = 0;
   int nreset    = 0;
@@ -225,6 +228,15 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
       app_log(2, "{}", row);
     }
 
+    // the measurements live on the root, so only it writes and the other ranks carry on
+    if(mpi.comm.root() && exec.checkpoint_time > 0 &&
+       std::chrono::steady_clock::now() - last_checkpoint > std::chrono::duration<double>(exec.checkpoint_time)) {
+      for(auto& est : estimators) {
+        est.write(results_filename);
+      }
+      last_checkpoint = std::chrono::steady_clock::now();
+    }
+
     // resize stack pointers to match maximum buffer use
     utils::resize_nda_static_allocator();
   }
@@ -234,7 +246,6 @@ void run_afqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
   }
 
   if(mpi.comm.root()) {
-    std::string results_filename = std::format("{}.results.h5", output_name);
     for(auto& est : estimators) {
       est.write(results_filename);
     }

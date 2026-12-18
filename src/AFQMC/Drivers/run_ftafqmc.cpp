@@ -15,6 +15,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <string>
 #include <vector>
@@ -69,6 +70,9 @@ void run_ftafqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
 
   app_log(1, "Executing {} sweeps, with Beta = {} ", exec.sweeps, beta);
 
+  std::string const results_filename = std::format("{}.results.h5", output_name);
+  auto last_checkpoint               = std::chrono::steady_clock::now();
+
   for(int sweep = 0; sweep < exec.sweeps; ++sweep) {
     Eshift = Eshift0; // Eshift set to same value at the beginning of each sweep
     for(int step = 0; step < steps; ++step) {
@@ -116,6 +120,13 @@ void run_ftafqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
     // been constructed.
     estimators.measure(mpi, sweep, wset);
 
+    // the measurements live on the root, so only it writes and the other ranks carry on
+    if(mpi.comm.root() && exec.checkpoint_time > 0 &&
+       std::chrono::steady_clock::now() - last_checkpoint > std::chrono::duration<double>(exec.checkpoint_time)) {
+      estimators.write(results_filename);
+      last_checkpoint = std::chrono::steady_clock::now();
+    }
+
     wset.clean(); // reset walker buffer
     // reset weights, UR, DR, VR
     wset.reset(nwalk_local);
@@ -126,7 +137,7 @@ void run_ftafqmc(utils::mpi_context_t<boost::mpi3::communicator>& mpi,
   // print timers
   if(mpi.comm.root()) {
     timers.print_all();
-    estimators.write(std::format("{}.results.h5", output_name));
+    estimators.write(results_filename);
   }
 
   app_log(1, banner("Finished FT-AFQMC calculation"));

@@ -108,6 +108,7 @@ The following tree shows every parameter of the job file. Below, we will list th
   * ``population_control_interval``
   * ``measure_interval``
   * ``binsize``
+  * ``checkpoint_time``
   * ``walker_ortho_interval``
   * ``num_walkers`` required
   * ``initial_Eshift``
@@ -238,6 +239,9 @@ An execute block represents one execution stage of an AFQMC calculation. It cont
    * - **binsize**
      - 1
      - The number of consecutive measurements averaged into one bin of the results file. Binning reduces the size of the results file and the autocorrelation between neighbouring bins. A trailing partial bin is not written out.
+   * - **checkpoint_time**
+     - 3600
+     - Wall-clock seconds between writes of the completed bins to the results file, so that a run that is killed or crashes keeps what it has measured up to the last write. Each write copies the existing results file once, which can take a while for large observables such as one-body density matrices of big systems. 0 writes the results only at the end of the stage.
    * - **walker_ortho_interval**
      - 10
      - The number of propagation steps between orthogonalizing the walker Slater determinants. Orthogonalization is relatively inexpensive so performing it frequently is recommended.

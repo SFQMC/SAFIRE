@@ -144,7 +144,11 @@ public:
       h5::group meas_group = utils::h5_open_or_create(root, "Measurements");
       measurements_.write(meas_group);
       if(reset_interval_) {
-        h5::h5_write_attribute(utils::h5_open_or_create(meas_group, stage_group_), "reset_interval", *reset_interval_);
+        // checkpoints write the file repeatedly, and h5 refuses to overwrite an attribute
+        h5::group stage = utils::h5_open_or_create(meas_group, stage_group_);
+        if(H5Aexists(stage, "reset_interval") <= 0) {
+          h5::h5_write_attribute(stage, "reset_interval", *reset_interval_);
+        }
       }
     }
 
