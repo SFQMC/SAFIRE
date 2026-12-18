@@ -47,10 +47,22 @@ void create_extendable_dataset(h5::group const& out, std::string const& name, A 
     dims[A::rank] = 2;
   }
 
-  // one chunk per flush, matching the granularity the appends will write at
+  // one chunk per flush matches the granularity the appends will write at, but HDF5 requires a
+  // chunk below 4 GiB, and deflate holds a whole chunk in memory. A large flush is therefore
+  // capped at max_chunk_bytes by successively halving the extents, bins first.
+  constexpr hsize_t max_chunk_bytes = hsize_t{1} << 30;
+  hsize_t chunk_bytes = sizeof(nda::get_value_t<A>) / (is_complex ? 2 : 1);
   auto chunk = dims;
   for(auto& c : chunk) {
     c = std::max(c, hsize_t{1});
+    chunk_bytes *= c;
+  }
+  for(int i = 0; i < rank; i++) {
+    while(chunk[i] > 1 && chunk_bytes > max_chunk_bytes) {
+      chunk_bytes /= chunk[i];
+      chunk[i] = (chunk[i] + 1) / 2;
+      chunk_bytes *= chunk[i];
+    }
   }
 
   auto maxdims = dims;
